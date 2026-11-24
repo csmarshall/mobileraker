@@ -45,13 +45,11 @@ JsonRpcClient _jsonRpcClient(Ref ref, String machineUUID, ClientType type) {
 
   // OIDC: the token is NOT part of baseOptions/connectionKey, so a refresh never rebuilds this client; each (re)connect
   // asks the session for the current token instead.
-  if (type == ClientType.manual) {
-    final oidc = ref.watch(machineProvider(machineUUID).select((m) => m.value?.remoteInterface?.oidc));
-    if (oidc != null) {
-      jrpcClientBuilder.accessTokenSupplier = ({bool forceRefresh = false, String? staleToken}) => ref
-          .read(oidcSessionProvider(machineUUID, oidc).notifier)
-          .accessToken(forceRefresh: forceRefresh, staleToken: staleToken);
-    }
+  final oidc = watchOidcConfig(ref, machineUUID, type);
+  if (oidc != null) {
+    jrpcClientBuilder.accessTokenSupplier = ({bool forceRefresh = false, String? staleToken}) => ref
+        .read(oidcSessionProvider(machineUUID, oidc).notifier)
+        .accessToken(forceRefresh: forceRefresh, staleToken: staleToken);
   }
 
   JsonRpcClient jsonRpcClient = jrpcClientBuilder.build();

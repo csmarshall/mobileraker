@@ -121,6 +121,8 @@ Uri? previewImageUri(Ref ref) {
   return Uri.tryParse(dio.options.baseUrl);
 }
 
+/// STATIC headers (no OIDC Bearer) for loading previews/thumbnails of the selected machine outside of Dio.
+/// For a machine behind an OIDC-protected remote interface use the async [machineMediaHeadersProvider] instead.
 @riverpod
 Map<String, String> previewImageHttpHeader(Ref ref) {
   var machine = ref.watch(selectedMachineProvider).valueOrFullNull;

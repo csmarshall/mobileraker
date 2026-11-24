@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:common/network/http_client_factory.dart';
 import 'package:common/network/interceptor/mobileraker_dio_interceptor.dart';
+import 'package:common/data/model/hive/oidc_config.dart';
 import 'package:common/network/interceptor/oidc_auth_interceptor.dart';
 import 'package:common/network/jrpc_client_provider.dart';
 import 'package:common/network/json_rpc_client.dart';
@@ -28,6 +29,14 @@ import '../exceptions/mobileraker_exception.dart';
 
 part 'dio_provider.g.dart';
 
+/// The OIDC config that applies to the given [clientType] of a machine: only the manual/remote client sits behind the
+/// auth proxy, and only when the remote interface has OIDC configured. Single source of truth for dio, the websocket
+/// client and the media headers, so they can never disagree on which connection carries a Bearer.
+OidcConfig? watchOidcConfig(Ref ref, String machineUUID, ClientType clientType) {
+  if (clientType != ClientType.manual) return null;
+  return ref.watch(machineProvider(machineUUID).select((m) => m.value?.remoteInterface?.oidc));
+}
+
 const _thirdPartyRemoteConnectionTimeout = Duration(seconds: 30);
 
 @riverpod
@@ -40,18 +49,16 @@ Dio dioClient(Ref ref, String machineUUID) {
   // OIDC (remote interface behind an auth proxy): the Bearer token is attached per request by the interceptor, NOT via
   // baseOptions or the connectionKey, so a token refresh never rebuilds this Dio (and with it the websocket client).
   // Added first so every later interceptor (retry, error conversion) sees requests that already carry the token.
-  if (clientType == ClientType.manual) {
-    final oidc = ref.watch(machineProvider(machineUUID).select((m) => m.value?.remoteInterface?.oidc));
-    if (oidc != null) {
-      dio.interceptors.add(
-        OidcAuthInterceptor(
-          dio: dio,
-          accessToken: ({bool forceRefresh = false, String? staleToken}) => ref
-              .read(oidcSessionProvider(machineUUID, oidc).notifier)
-              .accessToken(forceRefresh: forceRefresh, staleToken: staleToken),
-        ),
-      );
-    }
+  final oidc = watchOidcConfig(ref, machineUUID, clientType);
+  if (oidc != null) {
+    dio.interceptors.add(
+      OidcAuthInterceptor(
+        dio: dio,
+        accessToken: ({bool forceRefresh = false, String? staleToken}) => ref
+            .read(oidcSessionProvider(machineUUID, oidc).notifier)
+            .accessToken(forceRefresh: forceRefresh, staleToken: staleToken),
+      ),
+    );
   }
 
   dio.interceptors.add(RetryInterceptor(dio: dio));

@@ -18,6 +18,7 @@ import 'package:common/network/json_rpc_client.dart';
 import 'package:common/service/demo/demo_printer.dart';
 import 'package:common/service/machine_last_seen_service.dart';
 import 'package:common/service/obico/obico_tunnel_service.dart';
+import 'package:common/service/oidc/oidc_cleanup.dart';
 import 'package:common/service/selected_machine_service.dart';
 import 'package:common/util/extensions/analytics_extension.dart';
 import 'package:common/util/extensions/logging_extension.dart';
@@ -276,7 +277,12 @@ class MachineService {
   // final MachineSettingsMoonrakerRepository _machineSettingsRepository;
 
   Future<void> updateMachine(Machine machine) async {
+    // OIDC removed from the remote interface (or the interface itself): its tokens and client secret are now orphans.
+    final previousOidc = (await _machineRepo.get(uuid: machine.uuid))?.remoteInterface?.oidc;
+    final removedOidc = previousOidc != null && machine.remoteInterface?.oidc == null;
+
     await _machineRepo.update(machine);
+    if (removedOidc) await clearOidcCredentials(ref, machine.uuid, previousOidc);
     talker.info('Updated machine: ${machine.logName}');
     ref.read(analyticsProvider).logEvent(name: 'updated_machine');
     // machineProvider self-invalidates via hiveBoxEventsProvider when the Hive write above fires.
@@ -318,6 +324,7 @@ class MachineService {
     }
 
     await _machineRepo.remove(machine.uuid);
+    await clearOidcCredentials(ref, machine.uuid, machine.remoteInterface?.oidc);
     var firebaseAnalytics = ref.read(analyticsProvider);
     firebaseAnalytics.logEvent(name: 'remove_machine');
     _machineRepo.count().then((value) => firebaseAnalytics.updateMachineCount(value));
