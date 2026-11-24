@@ -1,0 +1,268 @@
+/*
+ * Copyright (c) 2026. Patrick Schmidt.
+ * All rights reserved.
+ */
+
+import 'dart:async';
+
+import 'package:common/data/model/hive/oidc_config.dart';
+import 'package:common/service/oidc/oidc_client.dart';
+import 'package:common/service/oidc/oidc_credential_store.dart';
+import 'package:common/service/oidc/oidc_exceptions.dart';
+import 'package:common/service/oidc/oidc_session.dart';
+import 'package:dio/dio.dart';
+import 'package:fake_async/fake_async.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _FakeStore extends OidcCredentialStore {
+  _FakeStore(this.events) : super(const FlutterSecureStorage());
+
+  final List<String> events;
+  OidcTokens? tokens;
+  String? secret;
+
+  @override
+  Future<OidcTokens?> readTokens(String uuid) async => tokens;
+
+  @override
+  Future<void> writeTokens(String uuid, OidcTokens t) async {
+    await Future<void>.delayed(Duration.zero);
+    events.add('write');
+    tokens = t;
+  }
+
+  @override
+  Future<void> clearTokens(String uuid) async {
+    events.add('clear');
+    tokens = null;
+  }
+
+  @override
+  Future<String?> readClientSecret(String uuid) async => secret;
+
+  @override
+  Future<void> writeClientSecret(String uuid, String? s) async => secret = s;
+}
+
+class _RefreshCall {
+  _RefreshCall(this.refreshToken, this.clientSecret);
+  final String refreshToken;
+  final String? clientSecret;
+}
+
+class _FakeClient extends OidcClient {
+  _FakeClient(this.events) : super(dio: Dio());
+
+  final List<String> events;
+  final calls = <_RefreshCall>[];
+  int discoverCalls = 0;
+  Future<OidcTokens> Function(int n) handler = (n) async => throw StateError('no handler');
+
+  @override
+  Future<OidcProviderMetadata> discover(OidcConfig config) async {
+    discoverCalls++;
+    return OidcProviderMetadata(
+      issuer: config.issuer,
+      authorizationEndpoint: Uri.parse('https://auth.example.com/a'),
+      tokenEndpoint: Uri.parse('https://auth.example.com/t'),
+    );
+  }
+
+  @override
+  Future<OidcTokens> refresh({
+    required OidcProviderMetadata metadata,
+    required OidcConfig config,
+    required String refreshToken,
+    String? clientSecret,
+  }) {
+    events.add('refresh');
+    calls.add(_RefreshCall(refreshToken, clientSecret));
+    return handler(calls.length);
+  }
+}
+
+void main() {
+  const uuid = 'm1';
+  final config = OidcConfig.create(issuer: Uri.parse('https://auth.example.com/'), clientId: 'c');
+  var now = DateTime.utc(2026, 1, 1, 12);
+
+  late List<String> events;
+  late _FakeStore store;
+  late _FakeClient client;
+  late ProviderContainer container;
+
+  OidcTokens tok(String at, {String? rt = 'RT0', Duration valid = const Duration(minutes: 5)}) =>
+      OidcTokens(accessToken: at, refreshToken: rt, expiresAt: now.add(valid));
+
+  OidcSession session() => container.read(oidcSessionProvider(uuid, config).notifier);
+  OidcSessionState state() => container.read(oidcSessionProvider(uuid, config));
+
+  setUp(() {
+    now = DateTime.utc(2026, 1, 1, 12);
+    events = [];
+    store = _FakeStore(events);
+    client = _FakeClient(events);
+    container = ProviderContainer(
+      overrides: [
+        oidcCredentialStoreProvider.overrideWithValue(store),
+        oidcClientProvider.overrideWithValue(client),
+        oidcClockProvider.overrideWithValue(() => now),
+      ],
+    );
+    addTearDown(container.dispose);
+  });
+
+  test('valid token is returned without refresh', () async {
+    store.tokens = tok('AT-valid');
+    expect(await session().accessToken(), 'AT-valid');
+    expect(client.calls, isEmpty);
+  });
+
+  test('no tokens -> null, signed out', () async {
+    expect(await session().accessToken(), isNull);
+    expect(state(), isA<OidcSignedOut>());
+  });
+
+  test('skew boundary: refresh exactly at skew, not just outside', () async {
+    client.handler = (_) async => tok('AT-new', rt: 'RT1');
+    store.tokens = tok('AT-old', valid: oidcRefreshSkew + const Duration(seconds: 1));
+    expect(await session().accessToken(), 'AT-old');
+    expect(client.calls, isEmpty);
+
+    store.tokens = tok('AT-old', valid: oidcRefreshSkew);
+    expect(await session().accessToken(), 'AT-new');
+    expect(client.calls, hasLength(1));
+  });
+
+  test('expired token refreshes, persists rotated token, state authenticated', () async {
+    store.tokens = tok('AT-old', valid: const Duration(seconds: -10));
+    client.handler = (_) async => tok('AT-new', rt: 'RT1');
+    expect(await session().accessToken(), 'AT-new');
+    expect(client.calls.single.refreshToken, 'RT0');
+    expect(store.tokens!.refreshToken, 'RT1');
+    expect(state(), isA<OidcAuthenticated>());
+    expect(client.discoverCalls, 1);
+    await session().accessToken(forceRefresh: true);
+    expect(client.discoverCalls, 1, reason: 'metadata cached');
+  });
+
+  test('10 concurrent callers share exactly one refresh; rotated token is persisted before callers resume', () {
+    fakeAsync((async) {
+      store.tokens = tok('AT-old', valid: const Duration(seconds: -1));
+      final gate = Completer<OidcTokens>();
+      client.handler = (_) => gate.future;
+
+      final results = <String?>[];
+      for (var i = 0; i < 10; i++) {
+        session().accessToken().then((v) {
+          events.add('resume');
+          results.add(v);
+        });
+      }
+      async.flushMicrotasks();
+      expect(client.calls, hasLength(1));
+
+      gate.complete(tok('AT-new', rt: 'RT1'));
+      async.flushMicrotasks();
+      async.elapse(Duration.zero); // the fake store's write completes on a zero-delay timer
+      async.flushMicrotasks();
+      expect(results, List.filled(10, 'AT-new'));
+      expect(client.calls, hasLength(1));
+      expect(events.indexOf('write'), lessThan(events.indexOf('resume')));
+      expect(events.where((e) => e == 'write'), hasLength(1));
+    });
+  });
+
+  test('a late caller after a finished refresh does not refresh again with a revoked token', () async {
+    store.tokens = tok('AT-old', valid: const Duration(seconds: -1));
+    client.handler = (_) async => tok('AT-new', rt: 'RT1');
+    final a = session().accessToken();
+    final b = session().accessToken();
+    await Future.wait([a, b]);
+    expect(await session().accessToken(), 'AT-new');
+    expect(client.calls, hasLength(1));
+  });
+
+  test('forceRefresh with stale token that already differs returns current without refresh', () async {
+    store.tokens = tok('AT-current');
+    expect(await session().accessToken(forceRefresh: true, staleToken: 'AT-stale'), 'AT-current');
+    expect(client.calls, isEmpty);
+  });
+
+  test('forceRefresh with matching stale token refreshes', () async {
+    store.tokens = tok('AT-current');
+    client.handler = (_) async => tok('AT-new', rt: 'RT1');
+    expect(await session().accessToken(forceRefresh: true, staleToken: 'AT-current'), 'AT-new');
+    expect(client.calls, hasLength(1));
+  });
+
+  test('invalid_grant clears tokens, signInRequired, returns null', () async {
+    store.tokens = tok('AT-old', valid: const Duration(seconds: -1));
+    client.handler = (_) async => throw const OidcInvalidGrantException();
+    expect(await session().accessToken(), isNull);
+    expect(store.tokens, isNull);
+    expect(state(), isA<OidcSignInRequired>());
+    expect((state() as OidcSignInRequired).reason, OidcSignInReason.refreshTokenRejected);
+  });
+
+  test('network error keeps tokens, propagates, state unchanged', () async {
+    store.tokens = tok('AT-old', valid: const Duration(seconds: -1));
+    await session().setTokens(store.tokens!);
+    final before = state();
+    client.handler = (_) async => throw const OidcNetworkException('down');
+    await expectLater(session().accessToken(), throwsA(isA<OidcNetworkException>()));
+    expect(store.tokens!.accessToken, 'AT-old');
+    expect(state(), before);
+    // a later call can try again
+    client.handler = (_) async => tok('AT-new', rt: 'RT1');
+    expect(await session().accessToken(), 'AT-new');
+  });
+
+  test('expired without refresh token -> signInRequired', () async {
+    store.tokens = tok('AT-old', rt: null, valid: const Duration(seconds: -1));
+    expect(await session().accessToken(), isNull);
+    expect((state() as OidcSignInRequired).reason, OidcSignInReason.noRefreshToken);
+    expect(client.calls, isEmpty);
+  });
+
+  test('client secret is passed through when present, absent otherwise', () async {
+    client.handler = (_) async => tok('AT-new', rt: 'RT1');
+    store.tokens = tok('AT-old', valid: const Duration(seconds: -1));
+    await session().accessToken();
+    expect(client.calls.last.clientSecret, isNull);
+
+    store.secret = 'CS-secret';
+    store.tokens = tok('AT-old', valid: const Duration(seconds: -1));
+    await session().accessToken();
+    expect(client.calls.last.clientSecret, 'CS-secret');
+  });
+
+  test('setTokens persists and authenticates; signOut clears tokens but keeps the secret', () async {
+    store.secret = 'CS-secret';
+    await session().setTokens(tok('AT-1'));
+    expect(store.tokens!.accessToken, 'AT-1');
+    expect((state() as OidcAuthenticated).expiresAt, now.add(const Duration(minutes: 5)));
+
+    await session().signOut();
+    expect(store.tokens, isNull);
+    expect(store.secret, 'CS-secret');
+    expect(state(), isA<OidcSignedOut>());
+  });
+
+  test('state and toString never contain token strings', () async {
+    store.tokens = tok('AT-TOPSECRET', rt: 'RT-TOPSECRET', valid: const Duration(seconds: -1));
+    client.handler = (_) async => tok('AT-NEW-TOPSECRET', rt: 'RT-NEW-TOPSECRET');
+    await session().accessToken();
+    final strings = [
+      state().toString(),
+      const OidcSignedOut().toString(),
+      const OidcSignInRequired(OidcSignInReason.noRefreshToken).toString(),
+      OidcAuthenticated(now).toString(),
+    ];
+    for (final s in strings) {
+      expect(s, isNot(contains('TOPSECRET')));
+    }
+  });
+}
