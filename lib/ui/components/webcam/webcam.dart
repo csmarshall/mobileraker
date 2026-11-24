@@ -22,6 +22,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:mobileraker/ui/components/connection/client_type_indicator.dart';
 import 'package:mobileraker/ui/components/demo/demo_printer_widgets.dart';
 import 'package:mobileraker/ui/components/octo_widgets.dart';
+import 'package:mobileraker/ui/components/webcam/webcam_iframe.dart';
 import 'package:mobileraker/ui/components/webcam/webcam_mjpeg.dart';
 import 'package:mobileraker/ui/components/webcam/webcam_webrtc.dart';
 import 'package:stringr/stringr.dart';
@@ -130,6 +131,13 @@ class Webcam extends HookConsumerWidget {
           webcamInfo: webcamInfo,
           stackContent: modifiedStack,
           imageBuilder: imageBuilder,
+          statusStyle: statusStyle,
+        );
+      case WebcamServiceType.iframe:
+        return WebcamIframe(
+          machine: machine,
+          webcamInfo: webcamInfo,
+          stackContent: modifiedStack,
           statusStyle: statusStyle,
         );
       default:

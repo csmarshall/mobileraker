@@ -24,6 +24,10 @@ enum WebcamServiceType {
   webRtcMediaMtx(true, true, false),
   @JsonValue('webrtc-creality')
   webRtcCreality(true, true, false),
+  // A plain web page (e.g. the U1 touch screen) that is embedded in a WebView; there is no
+  // stream/snapshot semantics, so it is free to use and not usable as a companion snapshot source.
+  @JsonValue('iframe')
+  iframe(true, false, false),
   // This is a special case to make it possible to show "Preview" in the UI
   @JsonValue('_MrPrev_')
   preview(true, true, false),
