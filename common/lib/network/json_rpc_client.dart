@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:common/service/oidc/oidc_exceptions.dart';
 import 'package:common/util/extensions/dio_options_extension.dart';
 import 'package:common/util/extensions/object_extension.dart';
 import 'package:common/util/extensions/string_extension.dart';
@@ -27,6 +28,11 @@ const String WILDCARD_METHOD = '*';
 enum ClientState { disconnected, connecting, connected, error }
 
 enum ClientType { local, octo, manual, obico }
+
+/// Supplies the OIDC access token for a websocket handshake. Same contract as the session's `accessToken`: null means
+/// sign-in is required, [OidcException]s signal transport/token errors. It yields the bare token (not a header map)
+/// because the client must remember which token a rejected handshake used in order to pass it back as `staleToken`.
+typedef AccessTokenSupplier = Future<String?> Function({bool forceRefresh, String? staleToken});
 
 typedef RpcCallback = Function(Map<String, dynamic> response, {Map<String, dynamic>? err});
 
@@ -74,6 +80,7 @@ class JsonRpcClientBuilder {
   Duration timeout = const Duration(seconds: 3);
   Map<String, dynamic> headers = {};
   HttpClient? httpClient;
+  AccessTokenSupplier? accessTokenSupplier;
 
   JsonRpcClient build() {
     assert(uri != null, 'Provided URI was null');
@@ -83,6 +90,7 @@ class JsonRpcClientBuilder {
       headers: headers,
       clientType: clientType,
       httpClient: httpClient,
+      accessTokenSupplier: accessTokenSupplier,
     );
   }
 }
@@ -96,6 +104,7 @@ class JsonRpcClient {
     HttpClient? httpClient,
     Duration? timeout,
     this.clientType = ClientType.local,
+    this.accessTokenSupplier,
   })  : timeout = timeout ?? const Duration(seconds: 3),
         _httpClient = httpClient ?? HttpClient(),
         assert(['ws', 'wss'].contains(uri.scheme), 'Scheme of provided URI must be WS or WSS!');
@@ -107,6 +116,20 @@ class JsonRpcClient {
   final Duration timeout;
 
   final Map<String, dynamic> headers;
+
+  /// If set (OIDC), asked for the token on EVERY connect attempt, so a refreshed token is picked up by the next
+  /// connect without rebuilding the client. An already open websocket is deliberately left alone when the token
+  /// expires: the auth proxy only authenticates the handshake, not the frames of an established connection.
+  final AccessTokenSupplier? accessTokenSupplier;
+
+  /// Static headers plus the Authorization of the most recent handshake. Used for the connect and the error probe.
+  Map<String, dynamic> _effectiveHeaders = const {};
+
+  /// Token used by the most recent handshake (OIDC only).
+  String? _lastToken;
+
+  /// True once the single forced-refresh reconnect was spent; reset when a handshake succeeds.
+  bool _forcedRetryUsed = false;
 
   final HttpClient _httpClient;
 
@@ -241,10 +264,30 @@ class JsonRpcClient {
     }
   }
 
-  Future<bool> _tryConnect() async {
+  /// [token] skips the supplier (used by the one forced-refresh reconnect, which already has the fresh token).
+  Future<bool> _tryConnect({String? token}) async {
     talker.info('$logPrefix Trying to connect');
     curState = ClientState.connecting;
     _resetChannel();
+
+    final supplier = accessTokenSupplier;
+    _effectiveHeaders = headers;
+    _lastToken = null;
+    if (supplier != null) {
+      try {
+        token ??= await supplier();
+      } on OidcException catch (e) {
+        _updateError(e);
+        return false;
+      }
+      if (token == null) {
+        // Never connect with an empty/absent Bearer: the user has to sign in.
+        _updateError(const OidcSignInRequiredException());
+        return false;
+      }
+      _lastToken = token;
+      _effectiveHeaders = {...headers, 'Authorization': 'Bearer $token'};
+    }
 
     talker.info('$logPrefix Using headers $headersLogSafe');
     talker.info('$logPrefix Using timeout $timeout');
@@ -268,7 +311,7 @@ class JsonRpcClient {
     try {
       ioChannel = IOWebSocketChannel.connect(
         uri,
-        headers: headers,
+        headers: _effectiveHeaders,
         pingInterval: const Duration(seconds: pingInterval),
         connectTimeout: timeout,
         customClient: _httpClient,
@@ -296,6 +339,7 @@ class JsonRpcClient {
     );
 
     return ioChannel.ready.then((value) {
+      _forcedRetryUsed = false;
       curState = ClientState.connected;
       talker.info('$logPrefix IOWebSocketChannel reported READY!');
       return true;
@@ -408,17 +452,63 @@ class JsonRpcClient {
     try {
       talker.warning('$logPrefix Sending GET to ${httpUri.obfuscate()} to determine error reason');
       var request = await _httpClient.openUrl('GET', httpUri);
-      headers.forEach((key, value) {
+      // OIDC: a redirect to the IdP must be seen as such (auth failure), not followed into a 200 login page.
+      if (accessTokenSupplier != null) request.followRedirects = false;
+      _effectiveHeaders.forEach((key, value) {
         request.headers.add(key, value);
       });
 
       HttpClientResponse response = await request.close();
       talker.info('$logPrefix Got Response to determine error reason: ${response.statusCode}');
+      if (accessTokenSupplier != null && _isAuthRejection(response, httpUri)) {
+        await _retryAfterAuthRejection();
+        return;
+      }
       verifyHttpResponseCodes(response.statusCode, clientType);
       // openChannel(); // If no exception was thrown, we just try again!
     } catch (e) {
       _updateError(e);
     }
+  }
+
+  /// One forced-refresh reconnect with the token the proxy just rejected passed as stale. A second rejection, no
+  /// fresh token or a sign-in required outcome ends in [ClientState.error] with an [OidcException] as [errorReason],
+  /// and nothing reconnects until the next explicit [openChannel]/[ensureConnection].
+  Future<void> _retryAfterAuthRejection() async {
+    if (_disposed) return;
+    final stale = _lastToken;
+    if (_forcedRetryUsed) {
+      talker.warning('$logPrefix Handshake rejected again after token refresh, sign-in required');
+      _updateError(const OidcSignInRequiredException());
+      return;
+    }
+    _forcedRetryUsed = true;
+    final String? fresh;
+    try {
+      fresh = await accessTokenSupplier!(forceRefresh: true, staleToken: stale);
+    } on OidcException catch (e) {
+      _updateError(e);
+      return;
+    }
+    if (fresh == null || fresh == stale) {
+      _updateError(const OidcSignInRequiredException());
+      return;
+    }
+    if (_disposed) return;
+    talker.info('$logPrefix Handshake rejected by auth proxy, reconnecting once with a refreshed token');
+    await _tryConnect(token: fresh);
+  }
+
+  /// 401, or a redirect that leaves the host (an IdP login page).
+  static bool _isAuthRejection(HttpClientResponse response, Uri requestUri) {
+    final status = response.statusCode;
+    if (status == 401) return true;
+    if (status < 300 || status >= 400) return false;
+    final location = response.headers.value('location');
+    if (location == null) return false;
+    final target = Uri.tryParse(location);
+    if (target == null || !target.hasAuthority) return false; // relative: same host
+    return target.host != requestUri.host;
   }
 
   _onChannelError(error) async {
@@ -486,7 +576,7 @@ class JsonRpcClient {
 
   String get logPrefix => '[$clientType@${uri.obfuscate()} #${identityHashCode(this)}]';
 
-  String get headersLogSafe => headersLogSafeOf(headers);
+  String get headersLogSafe => headersLogSafeOf(_effectiveHeaders.isEmpty ? headers : _effectiveHeaders);
 
   @override
   bool operator ==(Object other) =>
