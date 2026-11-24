@@ -71,3 +71,21 @@ class OidcSignInRequiredException extends OidcException {
   @override
   String toString() => 'OidcSignInRequiredException: sign-in required';
 }
+
+/// The config says a client secret is required, but none is stored for this machine.
+class OidcClientSecretMissingException extends OidcException {
+  const OidcClientSecretMissingException();
+
+  @override
+  String toString() => 'OidcClientSecretMissingException: client secret is configured but not stored';
+}
+
+/// The system browser could not be opened or failed for a reason other than the user cancelling.
+/// Only the platform error code is kept; the message may contain the callback URL.
+class OidcBrowserException extends OidcException {
+  const OidcBrowserException(this.code);
+  final String code;
+
+  @override
+  String toString() => 'OidcBrowserException: $code';
+}
