@@ -3,6 +3,7 @@
  * All rights reserved.
  */
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:common/network/json_rpc_client.dart';
@@ -26,6 +27,9 @@ class _Server {
   /// Number of Authorization header values on every upgrade request.
   final List<int> upgradeAuthCounts = [];
 
+  /// If set, plain (non-upgrade) probe requests are held until it completes.
+  Completer<void>? probeGate;
+
   static Future<_Server> start({int rejectWith = 401}) async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final s = _Server._(server, rejectWith);
@@ -43,6 +47,7 @@ class _Server {
     final isUpgrade = WebSocketTransformer.isUpgradeRequest(req);
     if (isUpgrade) upgradeAuthCounts.add(all?.length ?? 0);
     (isUpgrade ? upgradeAuth : probeAuth).add(auth);
+    if (!isUpgrade && probeGate != null) await probeGate!.future;
     if (auth == 'Bearer good') {
       if (isUpgrade) {
         sockets.add(await WebSocketTransformer.upgrade(req));
@@ -247,6 +252,56 @@ void main() {
       expect(client.curState, ClientState.error);
 
       // Network is back; the next explicit connect meets a genuine 401 and must still get its forced refresh.
+      await client.openChannel();
+      await _waitFor(() => client.curState == ClientState.connected);
+      expect(client.curState, ClientState.connected);
+      expect(forced, ['expired0', 'expired1']);
+    });
+
+    test('a stale probe (attempt A) answering 401 after attempt B started neither refreshes nor flips B to error', () async {
+      server.probeGate = Completer<void>();
+      final forcedCalls = <String?>[];
+      var plain = 0;
+      final client = make(
+        supplier: ({bool forceRefresh = false, String? staleToken}) async {
+          if (forceRefresh) {
+            forcedCalls.add(staleToken);
+            return 'other-good';
+          }
+          return plain++ == 0 ? 'expired' : 'good';
+        },
+      );
+      await client.openChannel(); // A: 401, its probe is now held by the server
+      await _waitFor(() => server.probeAuth.isNotEmpty);
+      expect(server.probeAuth, ['Bearer expired']);
+
+      expect(await client.openChannel(), isTrue); // B connects with a good token
+      server.probeGate!.complete(); // A's probe now answers 401
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+
+      expect(forcedCalls, isEmpty);
+      expect(client.curState, ClientState.connected);
+      expect(client.errorReason, isNull);
+      expect(server.sockets.where((s) => s.readyState == WebSocket.open), hasLength(1));
+    });
+
+    test('an explicit openChannel after a spent forced retry gets a fresh forced retry (open-time reset)', () async {
+      var round = 0;
+      var sameTokenOnForce = true;
+      final forced = <String?>[];
+      final client = make(
+        supplier: ({bool forceRefresh = false, String? staleToken}) async {
+          if (!forceRefresh) return 'expired${round++}';
+          forced.add(staleToken);
+          // First time the "refresh" yields the very token that was rejected: a real rejected->refreshed->rejected end.
+          return sameTokenOnForce ? staleToken : 'good';
+        },
+      );
+      await client.openChannel();
+      await _waitFor(() => client.errorReason is OidcSignInRequiredException);
+      expect(client.errorReason, isA<OidcSignInRequiredException>());
+
+      sameTokenOnForce = false; // the user signed in again meanwhile
       await client.openChannel();
       await _waitFor(() => client.curState == ClientState.connected);
       expect(client.curState, ClientState.connected);

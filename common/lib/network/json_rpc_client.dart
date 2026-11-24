@@ -180,7 +180,12 @@ class JsonRpcClient {
     _curState = newState;
   }
 
-  /// Initialization the WebSockets connection with the server
+  /// Initialization the WebSockets connection with the server.
+  ///
+  /// Notes: (1) resetting [_forcedRetryUsed] here means a caller that auto-retries [ensureConnection] in a loop would
+  /// trigger one forced token refresh per iteration; callers must not loop on it without a back-off. (2) A call that
+  /// is superseded by a newer attempt completes with false even though the client may end up connected; observe
+  /// [stateStream]/[curState] for the final outcome.
   Future<bool> openChannel() {
     _forcedRetryUsed = false;
     return _tryConnect();
@@ -484,6 +489,10 @@ class JsonRpcClient {
     talker.info('$logPrefix WS-Stream closed abnormally!');
     // Here we figure out exactly what is the problem!
     var httpUri = uri.toHttpUri();
+    // Everything below is about THIS closed channel. If a newer connect attempt starts while the probe is in flight,
+    // its outcome is stale: it must neither trigger a forced refresh nor flip the newer attempt's state to error.
+    final gen = _connectGen;
+    final staleToken = _lastToken;
     try {
       talker.warning('$logPrefix Sending GET to ${httpUri.obfuscate()} to determine error reason');
       var request = await _httpClient.openUrl('GET', httpUri);
@@ -495,13 +504,18 @@ class JsonRpcClient {
 
       HttpClientResponse response = await request.close();
       talker.info('$logPrefix Got Response to determine error reason: ${response.statusCode}');
+      if (gen != _connectGen) {
+        talker.info('$logPrefix Ignoring probe result: a newer connect attempt has started');
+        return;
+      }
       if (accessTokenSupplier != null && _isAuthRejection(response, httpUri)) {
-        await _retryAfterAuthRejection();
+        await _retryAfterAuthRejection(gen, staleToken);
         return;
       }
       verifyHttpResponseCodes(response.statusCode, clientType);
       // openChannel(); // If no exception was thrown, we just try again!
     } catch (e) {
+      if (gen != _connectGen) return;
       _updateError(e);
     }
   }
@@ -509,10 +523,8 @@ class JsonRpcClient {
   /// One forced-refresh reconnect with the token the proxy just rejected passed as stale. A second rejection, no
   /// fresh token or a sign-in required outcome ends in [ClientState.error] with an [OidcException] as [errorReason],
   /// and nothing reconnects until the next explicit [openChannel]/[ensureConnection].
-  Future<void> _retryAfterAuthRejection() async {
+  Future<void> _retryAfterAuthRejection(int gen, String? stale) async {
     if (_disposed) return;
-    final gen = _connectGen;
-    final stale = _lastToken;
     if (_forcedRetryUsed) {
       talker.warning('$logPrefix Handshake rejected again after token refresh, sign-in required');
       _updateError(const OidcSignInRequiredException());

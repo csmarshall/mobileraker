@@ -77,12 +77,11 @@ void main() {
     await expectLater(failing.readClientSecret(uuid), throwsA(isA<OidcStorageException>()));
   });
 
-  test('tokens bound to another config identity read as null and are deleted', () async {
+  test('tokens bound to another config identity read as null but are NOT deleted', () async {
     await store.writeTokens(uuid, tokens, fingerprint: fp);
     expect(await store.readTokens(uuid, fingerprint: 'https://other.example.com/\nclient-a'), isNull);
-    expect(await storage.containsKey(key: 'oidc.machine-1.tokens'), isFalse);
-    // ...and are gone for the original identity too.
-    expect(await store.readTokens(uuid, fingerprint: fp), isNull);
+    expect(await storage.containsKey(key: 'oidc.machine-1.tokens'), isTrue);
+    expect((await store.readTokens(uuid, fingerprint: fp))!.accessToken, 'AT-secret');
   });
 
   test('legacy token records without a fingerprint are a mismatch (sign in again) and are deleted', () async {

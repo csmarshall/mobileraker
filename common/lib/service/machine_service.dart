@@ -20,6 +20,7 @@ import 'package:common/service/machine_last_seen_service.dart';
 import 'package:common/service/obico/obico_tunnel_service.dart';
 import 'package:common/service/oidc/oidc_cleanup.dart';
 import 'package:common/service/oidc/oidc_credential_store.dart';
+import 'package:common/service/oidc/oidc_session.dart';
 import 'package:common/service/selected_machine_service.dart';
 import 'package:common/util/extensions/analytics_extension.dart';
 import 'package:common/util/extensions/logging_extension.dart';
@@ -289,7 +290,13 @@ class MachineService {
             (previousOidc.hasClientSecret && !nextOidc.hasClientSecret));
 
     await _machineRepo.update(machine);
-    if (dropOidcCredentials) await clearOidcCredentials(ref, machine.uuid, previousOidc);
+    if (dropOidcCredentials) {
+      await clearOidcCredentials(ref, machine.uuid, previousOidc);
+    } else if (previousOidc != null && previousOidc != nextOidc) {
+      // The session provider is keyed by the whole OidcConfig: after a non-identity edit (scopes, secret flag) the old
+      // family member would linger with stale config. The stored credentials stay valid for the same identity.
+      ref.invalidate(oidcSessionProvider(machine.uuid, previousOidc));
+    }
     talker.info('Updated machine: ${machine.logName}');
     ref.read(analyticsProvider).logEvent(name: 'updated_machine');
     // machineProvider self-invalidates via hiveBoxEventsProvider when the Hive write above fires.

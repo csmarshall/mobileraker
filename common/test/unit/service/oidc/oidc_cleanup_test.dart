@@ -3,6 +3,8 @@
  * All rights reserved.
  */
 
+import 'dart:async';
+
 import 'package:common/data/model/hive/machine.dart';
 import 'package:common/data/model/hive/oidc_config.dart';
 import 'package:common/data/model/hive/remote_interface.dart';
@@ -28,10 +30,21 @@ class _Store extends OidcCredentialStore {
   _Store({this.fail = false}) : super(const FlutterSecureStorage());
   final bool fail;
   final cleared = <String>[];
+  final writes = <String>[];
   OidcTokens? tokens;
+
+  /// If set, clearAll pauses here (before clearing) so a test can interleave a refresh.
+  Completer<void>? clearGate;
+
+  @override
+  Future<void> writeTokens(String uuid, OidcTokens t, {required String fingerprint}) async {
+    writes.add(t.accessToken);
+    tokens = t;
+  }
 
   @override
   Future<void> clearAll(String uuid) async {
+    if (clearGate != null) await clearGate!.future;
     if (fail) throw StateError('keychain locked: SECRET-DETAIL');
     cleared.add(uuid);
     tokens = null;
@@ -46,6 +59,23 @@ class _Store extends OidcCredentialStore {
 
 class _Client extends OidcClient {
   _Client() : super(dio: Dio());
+
+  Completer<OidcTokens>? refreshGate;
+
+  @override
+  Future<OidcProviderMetadata> discover(OidcConfig config) async => OidcProviderMetadata(
+    issuer: config.issuer,
+    authorizationEndpoint: Uri.parse('https://auth.example.com/a'),
+    tokenEndpoint: Uri.parse('https://auth.example.com/t'),
+  );
+
+  @override
+  Future<OidcTokens> refresh({
+    required OidcProviderMetadata metadata,
+    required OidcConfig config,
+    required String refreshToken,
+    String? clientSecret,
+  }) => refreshGate!.future;
 }
 
 class _Repo extends Fake implements MachineHiveRepository {
@@ -109,11 +139,11 @@ void main() {
     ),
   );
 
-  ProviderContainer containerFor(_Store store, _Repo repo) {
+  ProviderContainer containerFor(_Store store, _Repo repo, {_Client? client}) {
     final c = ProviderContainer(
       overrides: [
         oidcCredentialStoreProvider.overrideWithValue(store),
-        oidcClientProvider.overrideWithValue(_Client()),
+        oidcClientProvider.overrideWithValue(client ?? _Client()),
         machineRepositoryProvider.overrideWithValue(repo),
         selectedMachineServiceProvider.overrideWithValue(_Selected()),
         settingServiceProvider.overrideWithValue(_Settings()),
@@ -148,6 +178,28 @@ void main() {
       expect(session.read(), isA<OidcSignedOut>());
     },
   );
+
+  test('removeMachine invalidates the session BEFORE clearing: a refresh finishing during the clear cannot write back', () async {
+    final store = _Store()..clearGate = Completer<void>();
+    final client = _Client()..refreshGate = Completer<OidcTokens>();
+    final repo = _Repo(machine(oidc: cfg));
+    final c = containerFor(store, repo, client: client);
+    store.tokens = OidcTokens(accessToken: 'AT-old', refreshToken: 'RT', expiresAt: DateTime.now().subtract(const Duration(minutes: 1)));
+    final notifier = c.read(oidcSessionProvider(uuid, cfg).notifier);
+    final pending = notifier.accessToken();
+    await Future<void>.delayed(Duration.zero);
+
+    final removal = c.read(machineServiceProvider).removeMachine(machine(oidc: cfg));
+    await Future<void>.delayed(Duration.zero); // removal is now parked inside clearAll
+    client.refreshGate!.complete(OidcTokens(accessToken: 'AT-fresh', refreshToken: 'RT2', expiresAt: DateTime.now().add(const Duration(hours: 1))));
+    await Future<void>.delayed(Duration.zero);
+    store.clearGate!.complete();
+    await removal;
+    await pending;
+
+    expect(store.writes, isEmpty);
+    expect(store.tokens, isNull);
+  });
 
   test(
     'a throwing store does not block the delete and its message is not logged',
@@ -203,16 +255,24 @@ void main() {
         final repo = _Repo(machine(oidc: cfg));
         final c = containerFor(store, repo);
         store.tokens = OidcTokens(accessToken: 'AT', refreshToken: 'RT', expiresAt: DateTime.now().add(const Duration(hours: 1)));
-        final session = c.listen(oidcSessionProvider(uuid, cfg), (_, _) {});
+        final seen = <OidcSessionState>[];
+        final session = c.listen(oidcSessionProvider(uuid, cfg), (_, next) => seen.add(next));
         await Future<void>.delayed(Duration.zero);
         expect(session.read(), isA<OidcAuthenticated>(), reason: entry.key);
+        seen.clear();
 
         await c.read(machineServiceProvider).updateMachine(machine(oidc: entry.value.$1));
+        await Future<void>.delayed(Duration.zero);
 
         expect(store.cleared, entry.value.$2 ? [uuid] : isEmpty, reason: entry.key);
+        // The session family is keyed by the whole config: ANY change must drop the old session (it is rebuilt, which
+        // shows as a fall back to SignedOut). Stored credentials only go for an identity change.
+        final invalidated = entry.key != 'identical';
+        expect(seen.whereType<OidcSignedOut>(), invalidated ? isNotEmpty : isEmpty, reason: '${entry.key}: old session');
         if (entry.value.$2) {
-          await Future<void>.delayed(Duration.zero);
-          expect(session.read(), isA<OidcSignedOut>(), reason: '${entry.key}: old session invalidated');
+          expect(session.read(), isA<OidcSignedOut>(), reason: '${entry.key}: credentials gone');
+        } else {
+          expect(store.tokens, isNotNull, reason: '${entry.key}: tokens kept');
         }
       }
     },

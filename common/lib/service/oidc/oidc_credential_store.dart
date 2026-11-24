@@ -43,8 +43,8 @@ class OidcCredentialStore {
 
   /// Tokens stored for [uuid] AND bound to [fingerprint] (see [oidcConfigFingerprint]); otherwise null.
   ///
-  /// Corrupt data, a record without a fingerprint (legacy) and a record for another config identity are all deleted
-  /// and read as null (sign in again). A storage READ error is NOT "no tokens": it throws [OidcStorageException] so
+  /// Corrupt data and legacy records without a fingerprint are deleted and read as null (sign in again). A record for
+  /// another config identity reads as null and is left alone. A storage READ error is NOT "no tokens": it throws [OidcStorageException] so
   /// callers retry later instead of asking the user to sign in.
   Future<OidcTokens?> readTokens(String uuid, {required String fingerprint}) async {
     final key = _tokensKey(uuid);
@@ -60,11 +60,15 @@ class OidcCredentialStore {
       final json = jsonDecode(raw);
       if (json is! Map<String, dynamic>) throw const FormatException('not an object');
       final stored = json['fingerprint'];
-      if (stored is! String || stored != fingerprint) {
-        _warn('Discarding stored OIDC tokens: they belong to a different (or unknown) OIDC config');
+      if (stored == null) {
+        // Legacy record from before fingerprints: its identity is unknown, so it can never be trusted.
+        _warn('Discarding stored OIDC tokens without a config fingerprint');
         await _safeDelete(key);
         return null;
       }
+      // Another identity: not ours to use, but NOT ours to delete either (a stale session of the old config may still
+      // read it). Clearing on an identity change is done explicitly by MachineService.updateMachine.
+      if (stored is! String || stored != fingerprint) return null;
       return OidcTokens.fromJson(json);
     } on FormatException {
       // Never log the raw value.

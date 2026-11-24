@@ -32,11 +32,23 @@ class _FakeStore extends OidcCredentialStore {
     return tokens;
   }
 
+  /// If set, the next write lands in the "storage" immediately (call order) but only completes when this does.
+  Completer<void>? holdNextWrite;
+
   @override
   Future<void> writeTokens(String uuid, OidcTokens t, {required String fingerprint}) async {
-    await Future<void>.delayed(Duration.zero);
+    final hold = holdNextWrite;
+    if (hold != null) {
+      holdNextWrite = null;
+      events.add('write');
+      tokens = t;
+      await hold.future;
+      return;
+    }
+    // Like the platform channel, the write takes effect in call order and only its completion is asynchronous.
     events.add('write');
     tokens = t;
+    await Future<void>.delayed(Duration.zero);
   }
 
   @override
@@ -338,6 +350,100 @@ void main() {
 
       expect(await pending, isNull);
       expect(events, isNot(contains('clear')));
+    });
+
+    test('refresh superseded WHILE its write is in flight: no state write, the newer tokens are returned', () async {
+      store.tokens = tok('AT-old', valid: const Duration(seconds: -1));
+      final gate = Completer<OidcTokens>();
+      client.handler = (_) => gate.future;
+      final pending = session().accessToken();
+      await Future<void>.delayed(Duration.zero);
+
+      final hold = Completer<void>();
+      store.holdNextWrite = hold;
+      gate.complete(tok('AT-stale-refresh', rt: 'RT-stale', valid: const Duration(minutes: 10)));
+      await Future<void>.delayed(Duration.zero); // the refresh is now inside writeTokens
+      expect(store.holdNextWrite, isNull);
+
+      await session().setTokens(tok('AT-user', rt: 'RT-user', valid: const Duration(minutes: 20)));
+      hold.complete();
+
+      expect(await pending, 'AT-user');
+      expect(store.tokens!.accessToken, 'AT-user');
+      expect((state() as OidcAuthenticated).expiresAt, now.add(const Duration(minutes: 20)));
+    });
+
+    test('a signOut landing anywhere around the start of a refresh means the refresh endpoint is never called afterwards', () async {
+      for (var hops = 0; hops < 12; hops++) {
+        final c = ProviderContainer(
+          overrides: [
+            oidcCredentialStoreProvider.overrideWithValue(store),
+            oidcClientProvider.overrideWithValue(client),
+            oidcClockProvider.overrideWithValue(() => now),
+          ],
+        );
+        addTearDown(c.dispose);
+        final s = c.read(oidcSessionProvider(uuid, config).notifier);
+        store.tokens = tok('AT-old', valid: const Duration(seconds: -1));
+        client.calls.clear();
+        var signedOut = false;
+        var violated = false;
+        client.handler = (_) async {
+          if (signedOut) violated = true;
+          return tok('AT-new', rt: 'RT1');
+        };
+        // Prime the cache so the refresh's own re-read is a cache hit (a single microtask hop).
+        await s.accessToken(forceRefresh: false); // refreshes once, fine
+        store.tokens = null;
+        await s.setTokens(tok('AT-old2', valid: const Duration(seconds: -1)));
+        client.calls.clear();
+
+        final f = s.accessToken();
+        void fire(int n) {
+          if (n == 0) {
+            signedOut = true;
+            unawaited(s.signOut());
+          } else {
+            scheduleMicrotask(() => fire(n - 1));
+          }
+        }
+
+        fire(hops);
+        await f;
+        await Future<void>.delayed(const Duration(milliseconds: 5)); // let the unawaited write complete
+        expect(violated, isFalse, reason: 'hops=$hops');
+        expect(store.tokens, isNull, reason: 'hops=$hops');
+      }
+    });
+
+    test('a setTokens landing anywhere around the start of a refresh of a refresh-token-less record never loses the new tokens', () async {
+      for (var hops = 0; hops < 12; hops++) {
+        final c = ProviderContainer(
+          overrides: [
+            oidcCredentialStoreProvider.overrideWithValue(store),
+            oidcClientProvider.overrideWithValue(client),
+            oidcClockProvider.overrideWithValue(() => now),
+          ],
+        );
+        addTearDown(c.dispose);
+        final s = c.read(oidcSessionProvider(uuid, config).notifier);
+        await s.setTokens(tok('AT-expired', rt: null, valid: const Duration(seconds: -1)));
+
+        final f = s.accessToken();
+        void fire(int n) {
+          if (n == 0) {
+            unawaited(s.setTokens(tok('AT-user', rt: 'RT-user')));
+          } else {
+            scheduleMicrotask(() => fire(n - 1));
+          }
+        }
+
+        fire(hops);
+        await f;
+        await Future<void>.delayed(const Duration(milliseconds: 5)); // let the unawaited write complete
+        expect(store.tokens?.accessToken, 'AT-user', reason: 'hops=$hops');
+        expect(c.read(oidcSessionProvider(uuid, config)), isA<OidcAuthenticated>(), reason: 'hops=$hops');
+      }
     });
 
     test('accessToken reads secure storage once, not on every call; setTokens/signOut update the cache', () async {

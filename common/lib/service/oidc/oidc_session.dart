@@ -247,6 +247,9 @@ class OidcSession extends _$OidcSession {
     try {
       final secret = await store.readClientSecret(machineUuid);
       final metadata = _metadata ??= await client.discover(config);
+      // Signed out (or replaced) while we were reading the secret / discovering: do not spend a refresh token that no
+      // longer belongs to this session.
+      if (gen != _generation || !ref.mounted) return await _currentToken(store);
       final fresh = await client.refresh(metadata: metadata, config: config, refreshToken: refreshToken, clientSecret: secret);
       if (gen != _generation || !ref.mounted) return await _currentToken(store);
       // Rotation: persist BEFORE any caller sees the new access token.
