@@ -30,6 +30,24 @@ class OidcTokens {
   final String? refreshToken;
   final DateTime expiresAt;
 
+  /// Throws [FormatException] if the map is not a valid token record.
+  factory OidcTokens.fromJson(Map<String, dynamic> json) {
+    final access = json['access_token'];
+    final refresh = json['refresh_token'];
+    final expires = json['expires_at'];
+    if (access is! String || access.isEmpty) throw const FormatException('invalid token record');
+    if (refresh != null && refresh is! String) throw const FormatException('invalid token record');
+    if (expires is! String) throw const FormatException('invalid token record');
+    return OidcTokens(accessToken: access, refreshToken: refresh as String?, expiresAt: DateTime.parse(expires).toUtc());
+  }
+
+  /// Contains the secrets in clear text; only for secure storage.
+  Map<String, dynamic> toJson() => {
+    'access_token': accessToken,
+    'refresh_token': ?refreshToken,
+    'expires_at': expiresAt.toUtc().toIso8601String(),
+  };
+
   @override
   String toString() => 'OidcTokens(expiresAt: $expiresAt, hasRefreshToken: ${refreshToken != null})';
 }
