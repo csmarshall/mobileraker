@@ -2197,6 +2197,42 @@ eta_data_source:
   file: GCode
   slicer: Slicer
   filament: Filament
+oidc:
+  section_title: Login (OIDC)
+  section_description: Optional. Use this if the remote address is protected by an OpenID Connect login (e.g. an authenticating reverse proxy). The redirect URI to register at your identity provider is mobileraker://oidc-callback
+  issuer_label: Issuer URL
+  issuer_hint: The base URL of your identity provider
+  client_id_label: Client ID
+  scopes_label: Scopes
+  client_secret_label: Client secret (optional)
+  client_secret_stored: A client secret is stored. Leave empty to keep it.
+  client_secret_clear: Remove stored client secret
+  client_id_required: A client ID is required
+  sign_in: Sign in
+  sign_out: Sign out
+  sign_in_failed: Sign-in failed
+  sign_in_success:
+    title: Signed in
+    body: The remote connection login was successful.
+  sign_in_required: Sign-in required
+  sign_in_required_body: The remote connection needs you to sign in again.
+  status:
+    title: Remote login
+    signed_out: Signed out
+    signed_in: Signed in until {}
+    sign_in_required: Sign-in required
+  error:
+    discovery: The identity provider could not be reached or returned unusable settings.
+    callback: The login response could not be verified. Please try again.
+    denied: The identity provider denied the login.
+    invalid_grant: The login expired. Please sign in again.
+    token: The identity provider rejected the token request.
+    network: Network error while contacting the identity provider.
+    sign_in_required: Please sign in.
+    secret_missing: A client secret is configured but not stored. Edit the remote connection and enter it again.
+    browser: The browser could not be opened for the login.
+    storage: Secure storage is not available.
+    unexpected: Unexpected error during sign-in.
 notifications:
   channel_printer_grp: Printer {}
   channels:

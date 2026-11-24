@@ -3,6 +3,7 @@
  * All rights reserved.
  */
 
+import 'package:common/network/media_headers_provider.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:common/data/dto/files/remote_file_mixin.dart';
 import 'package:common/data/model/file_operation.dart';
@@ -33,7 +34,8 @@ class _ImageFilePageState extends ConsumerState<ImageFilePage> {
     var machine = ref.watch(selectedMachineProvider).requireValue!;
     var dio = ref.watch(dioClientProvider(machine.uuid));
     var imageUri = widget.file.downloadUri(Uri.tryParse(dio.options.baseUrl))!;
-    var imageHeaders = dio.options.headers.cast<String, String>();
+    // OIDC: headers may carry a Bearer token that has to be resolved asynchronously (identical to the Dio headers otherwise)
+    final imageHeaders = ref.watch(machineMediaHeadersProvider(machine.uuid)).value;
 
     var cacheManager = ref.watch(httpCacheManagerProvider(machine.uuid));
 
@@ -52,7 +54,9 @@ class _ImageFilePageState extends ConsumerState<ImageFilePage> {
       ),
       body: SafeArea(
         child: Center(
-          child: Hero(
+          child: imageHeaders == null
+              ? const CircularProgressIndicator()
+              : Hero(
             transitionOnUserGestures: true,
             tag: 'img-${widget.file.hashCode}',
             child: CachedNetworkImage(

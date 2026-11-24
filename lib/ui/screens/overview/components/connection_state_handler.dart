@@ -19,6 +19,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:gap/gap.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:mobileraker/ui/components/oidc/oidc_ui.dart';
 import 'package:mobileraker/ui/screens/overview/components/common/machine_cam_base_card.dart';
 
 import '../../../../routing/app_router.dart';
@@ -111,21 +112,28 @@ class _ClientErrorBody extends ConsumerWidget {
     final errorMessage = ref.watch(jrpcClientProvider(machine.uuid).select((d) => d.errorReason));
 
     final themeData = Theme.of(context);
+    final signInRequired = isOidcSignInRequired(errorMessage);
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Gap(8),
-        Icon(Icons.warning_amber, size: 36, color: themeData.colorScheme.error),
+        Icon(signInRequired ? Icons.lock_outline : Icons.warning_amber, size: 36, color: themeData.colorScheme.error),
         Gap(4),
-        Text('client_state.error',
+        Text(signInRequired ? 'oidc.sign_in_required' : 'client_state.error',
                 style: themeData.textTheme.titleMedium?.copyWith(color: themeData.colorScheme.error),
                 textAlign: TextAlign.center)
             .tr(),
         Text('@:components.machine_card.last_seen: $lastSeen',
                 style: themeData.textTheme.bodySmall, textAlign: TextAlign.center)
             .tr(),
-        if (errorMessage != null) ...[
+        if (signInRequired)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text('oidc.sign_in_required_body', style: themeData.textTheme.bodyMedium, textAlign: TextAlign.center)
+                .tr(),
+          )
+        else if (errorMessage != null) ...[
           Gap(4),
           SizedBox(
             width: double.infinity,
@@ -144,7 +152,7 @@ class _ClientErrorBody extends ConsumerWidget {
           ),
         ],
         Gap(8),
-        _Actions(machine: machine, clientState: ClientState.error),
+        _Actions(machine: machine, clientState: ClientState.error, signInRequired: signInRequired),
       ],
     );
   }
@@ -186,9 +194,12 @@ class _ClientConnectingBody extends HookConsumerWidget {
 }
 
 class _Actions extends ConsumerWidget {
-  const _Actions({super.key, required this.machine, required this.clientState});
+  const _Actions({super.key, required this.machine, required this.clientState, this.signInRequired = false});
 
   final Machine machine;
+
+  /// The error is a missing/expired OIDC login: offer "Sign in" instead of "Retry".
+  final bool signInRequired;
 
   final ClientState clientState;
 
@@ -220,10 +231,11 @@ class _Actions extends ConsumerWidget {
         break;
 
       case ClientState.error:
+        final oidcConfig = machine.remoteInterface?.oidc;
         buttons.add(ElevatedButton.icon(
-          onPressed: connect,
-          label: Text('general.retry').tr(),
-          icon: Icon(Icons.restart_alt),
+          onPressed: signInRequired && oidcConfig != null ? () => signInAndReconnect(ref, machine, oidcConfig) : connect,
+          label: Text(signInRequired && oidcConfig != null ? 'oidc.sign_in' : 'general.retry').tr(),
+          icon: Icon(signInRequired && oidcConfig != null ? Icons.login : Icons.restart_alt),
           style: ElevatedButton.styleFrom(
             iconSize: 18,
             backgroundColor: themeData.colorScheme.primary,

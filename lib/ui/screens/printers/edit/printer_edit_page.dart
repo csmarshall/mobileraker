@@ -51,6 +51,8 @@ import 'package:mobileraker/service/ui/bottom_sheet_service_impl.dart';
 import 'package:mobileraker/service/ui/dialog_service_impl.dart';
 import 'package:mobileraker/ui/components/bottomsheet/action_bottom_sheet.dart';
 import 'package:mobileraker/ui/components/bottomsheet/remote_connection/add_remote_connection_bottom_sheet_controller.dart';
+import 'package:mobileraker/ui/components/oidc/oidc_ui.dart';
+import 'package:common/service/oidc/oidc_login_service.dart';
 import 'package:mobileraker/ui/components/dialog/import_settings/import_settings_dialog.dart';
 import 'package:mobileraker/ui/components/machine_state_indicator.dart';
 import 'package:mobileraker/ui/screens/printers/components/remote_machine_settings_form_field.dart';
@@ -92,6 +94,7 @@ class PrinterEditPage extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final isSaving = ref.watch(_isSaving).isPending;
+    usePendingOidcSecretReset(ref, machine.uuid);
     return RailScaffold(
       appBar: AppBar(
         title: const Text(
@@ -118,7 +121,10 @@ class PrinterEditPage extends HookConsumerWidget {
               tsx.get(snackBarServiceProvider),
               tsx.get(machineServiceProvider),
               tsx.get(webcamServiceProvider(machine.uuid)),
+              tsx.get(oidcLoginServiceProvider),
+              tsx.get(pendingOidcSecretProvider(machine.uuid)),
             );
+            if (saved) tsx.get(pendingOidcSecretProvider(machine.uuid).notifier).set(null);
             if (saved) tsx.get(goRouterProvider).pop(true);
           });
         }).unless(isSaving),
@@ -235,6 +241,8 @@ class PrinterEditPage extends HookConsumerWidget {
     SnackBarService snackBarService,
     MachineService machineService,
     WebcamService webcamService,
+    OidcLoginService oidcLoginService,
+    PendingOidcSecret? pendingOidcSecret,
   ) async {
     final formBuilderState = _formKey.currentState;
     if (formBuilderState?.saveAndValidate(autoScrollWhenFocusOnInvalid: true) != true) {
@@ -263,7 +271,7 @@ class PrinterEditPage extends HookConsumerWidget {
       }
 
       // This needs to be done last because it can trigger a rebuild of the relevant involved services
-      await _saveMachine(storedValues, machineService);
+      await _saveMachine(storedValues, machineService, oidcLoginService, pendingOidcSecret);
       return true;
     } catch (e, s) {
       talker.error('Error while trying to save printer data', e, s);
@@ -281,7 +289,12 @@ class PrinterEditPage extends HookConsumerWidget {
     }
   }
 
-  Future<void> _saveMachine(Map<String, dynamic> storedValues, MachineService machineService) {
+  Future<void> _saveMachine(
+    Map<String, dynamic> storedValues,
+    MachineService machineService,
+    OidcLoginService oidcLoginService,
+    PendingOidcSecret? pendingOidcSecret,
+  ) {
     final sslSettings = storedValues[_FormFields.printerSslSettings.name] as SslSettings;
     final remoteCons = storedValues[_FormFields.printerRemoteConnections.name] as _RemoteCons;
     final updatedMachine = machine.copyWith(
@@ -303,7 +316,13 @@ class PrinterEditPage extends HookConsumerWidget {
 
     talker.info('MAchien has theme: ${updatedMachine.printerThemePack}');
 
-    return machineService.updateMachine(updatedMachine);
+    // The OIDC client secret is stored AFTER the machine: updateMachine wipes credentials of a changed OIDC config
+    return saveMachineAndOidcSecret(
+      machineService: machineService,
+      loginService: oidcLoginService,
+      machine: updatedMachine,
+      pendingSecret: pendingOidcSecret,
+    );
   }
 
   Future<List<WebcamInfo>> _saveWebcamInfos(
@@ -458,6 +477,8 @@ class _Body extends ConsumerWidget {
                     );
                   },
                 ),
+                if (machine.remoteInterface?.oidc case final oidcConfig?)
+                  OidcSessionStatus(machine: machine, config: oidcConfig),
                 const Divider(),
                 _ConnectionGuard(machine: machine),
               ],

@@ -3,6 +3,7 @@
  * All rights reserved.
  */
 
+import 'package:common/network/media_headers_provider.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:common/data/dto/files/folder.dart';
 import 'package:common/data/dto/files/gcode_file.dart';
@@ -40,7 +41,10 @@ class RemoteFileIcon extends ConsumerWidget {
     final cacheManager = ref.watch(httpCacheManagerProvider(machineUUID));
     //TODO: The following should also use family!
     final machineImageUri = ref.watch(previewImageUriProvider);
-    final machineImageUriHeaders = ref.watch(previewImageHttpHeaderProvider);
+    final machineImageUriHeaders = ref.watch(machineMediaHeadersProvider(machineUUID)).value;
+    if (machineImageUriHeaders == null && machineImageUri != null && file is! Folder) {
+      return Align(alignment: alignment, child: const Icon(Icons.image));
+    }
 
     return switch (file) {
       Folder() => Align(
@@ -49,7 +53,7 @@ class RemoteFileIcon extends ConsumerWidget {
         ),
       GCodeFile(bigImagePath: final path?) && final gCodeFile when machineImageUri != null => _wrapWithHero(
           'gCodeImage-${file.hashCode}',
-          buildLeading(gCodeFile.constructBigImageUri(machineImageUri)!, machineImageUriHeaders, cacheManager),
+          buildLeading(gCodeFile.constructBigImageUri(machineImageUri)!, machineImageUriHeaders!, cacheManager),
         ).let((it) => showPrintedIndicator && gCodeFile.printStartTime != null ? buildPrintedIndicator(it) : it),
       GCodeFile() => Align(
           alignment: alignment,
@@ -57,7 +61,7 @@ class RemoteFileIcon extends ConsumerWidget {
         ),
       RemoteFile(isImage: true) when machineImageUri != null => _wrapWithHero(
           'img-${file.hashCode}',
-          buildLeading(file.downloadUri(machineImageUri)!, machineImageUriHeaders, cacheManager),
+          buildLeading(file.downloadUri(machineImageUri)!, machineImageUriHeaders!, cacheManager),
         ),
       RemoteFile(isImage: true) => Align(alignment: alignment, child: const Icon(Icons.image)),
       RemoteFile(isVideo: true) => Align(alignment: alignment, child: const Icon(Icons.video_file)),

@@ -16,6 +16,7 @@ import 'package:common/service/ui/snackbar_service_interface.dart';
 import 'package:common/util/extensions/object_extension.dart';
 import 'package:common/util/logger.dart';
 import 'package:common/util/misc.dart';
+import 'package:mobileraker/ui/components/oidc/oidc_ui.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_form_builder/flutter_form_builder.dart';
@@ -44,6 +45,15 @@ class AddRemoteConnectionBottomSheetController extends _$AddRemoteConnectionBott
   FormBuilderFieldState get _timeout => _formState.fields['alt.remoteTimeout']!;
 
   FormBuilderFieldState get _httpHeaders => _formState.fields['alt.httpHeaders']!;
+
+  dynamic _oidcValue(String name) => _formState.fields[name]?.value;
+
+  /// Inline validation message of the OIDC section (null = valid or empty).
+  String? validateOidc(String? issuer) => validateOidcFields(
+    issuer: issuer,
+    clientId: _oidcValue('oidc.clientId') as String?,
+    scopes: _oidcValue('oidc.scopes') as String?,
+  );
 
   Machine get _machine => ref.read(sheetArgsProvider).machine;
 
@@ -109,10 +119,29 @@ class AddRemoteConnectionBottomSheetController extends _$AddRemoteConnectionBott
     var httpHeaders = _httpHeaders.value as Map<String, String>? ?? const {};
     var httpUri = buildMoonrakerHttpUri(_uri.transformedValue);
 
+    final OidcFormResult oidc;
+    try {
+      oidc = parseOidcForm(
+        issuer: _oidcValue('oidc.issuer') as String?,
+        clientId: _oidcValue('oidc.clientId') as String?,
+        scopes: _oidcValue('oidc.scopes') as String?,
+        secretInput: _oidcValue('oidc.secret') as String?,
+        clearSecret: _oidcValue('oidc.clearSecret') as bool? ?? false,
+        hadSecret: _args.remoteInterface?.oidc?.hasClientSecret ?? false,
+      );
+    } on FormatException {
+      // The field validators already show the message inline.
+      return;
+    }
+
+    // The secret is NOT part of the RemoteInterface. It is stored by the printer edit page after the machine was saved.
+    ref.read(pendingOidcSecretProvider(_machine.uuid).notifier).set(oidc.pendingSecret);
+
     ref.read(goRouterProvider).pop(BottomSheetResult.confirmed(RemoteInterface(
           remoteUri: httpUri!,
           httpHeaders: httpHeaders,
           timeout: _timeout.transformedValue,
+          oidcJson: oidc.config?.toJson(),
         )));
   }
 

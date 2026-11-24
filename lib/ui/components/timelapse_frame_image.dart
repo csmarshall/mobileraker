@@ -3,6 +3,7 @@
  * All rights reserved.
  */
 
+import 'package:common/network/media_headers_provider.dart';
 import 'dart:math';
 
 import 'package:common/network/dio_provider.dart';
@@ -37,6 +38,9 @@ class TimelapseFrameImage extends ConsumerWidget {
     final baseUri = Uri.tryParse(dio.options.baseUrl);
     if (lastFrame == null || baseUri == null) return placeholder;
 
+    final headers = ref.watch(machineMediaHeadersProvider(machineUUID)).value;
+    if (headers == null) return placeholder;
+
     final transformAsync = ref.watch(timelapseFrameTransformProvider(machineUUID));
     // Wait for the transformation, to prevent the frame from jumping from untransformed to transformed
     if (transformAsync.isLoading && !transformAsync.hasValue) return placeholder;
@@ -50,7 +54,7 @@ class TimelapseFrameImage extends ConsumerWidget {
         pathSegments: [...baseUri.pathSegments, 'server', 'files', 'timelapse_frames', lastFrame.file],
         queryParameters: {'t': '${lastFrame.receivedAt.millisecondsSinceEpoch}'},
       ).toString(),
-      headers: dio.options.headers.cast<String, String>(),
+      headers: headers,
       fit: fit,
       // Keeps showing the previous frame while the next one is loading
       gaplessPlayback: true,

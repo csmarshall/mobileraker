@@ -5,6 +5,7 @@
 
 // ignore_for_file: avoid-missing-image-alt
 
+import 'package:common/network/media_headers_provider.dart';
 import 'dart:math';
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -267,12 +268,14 @@ class _PreviewImage extends ConsumerWidget {
       child: Icon(Icons.insert_drive_file_outlined, size: iconSize, color: Theme.of(context).disabledColor),
     );
     if (bigImageUri == null) return fallback;
+    final headers = ref.watch(machineMediaHeadersProvider(machineUUID)).value;
+    if (headers == null) return fallback;
 
     return CachedNetworkImage(
       cacheManager: ref.watch(httpCacheManagerProvider(machineUUID)),
       imageUrl: bigImageUri.toString(),
       cacheKey: '${bigImageUri.hashCode}-${file.hashCode}',
-      httpHeaders: ref.watch(previewImageHttpHeaderProvider),
+      httpHeaders: headers,
       imageBuilder: (context, imageProvider) =>
           Image(image: imageProvider, fit: BoxFit.contain, width: double.infinity, height: double.infinity),
       placeholder: (context, url) => fallback,

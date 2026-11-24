@@ -3,6 +3,7 @@
  * All rights reserved.
  */
 
+import 'package:common/network/media_headers_provider.dart';
 import 'dart:async';
 
 import 'package:appinio_video_player/appinio_video_player.dart';
@@ -32,8 +33,8 @@ class VideoPlayerPage extends ConsumerStatefulWidget {
 }
 
 class _VideoPlayerPageState extends ConsumerState<VideoPlayerPage> {
-  late CachedVideoPlayerPlusController videoPlayerController;
-  late CustomVideoPlayerController _customVideoPlayerController;
+  CachedVideoPlayerPlusController? videoPlayerController;
+  CustomVideoPlayerController? _customVideoPlayerController;
   bool loading = true;
   double? fileDownloadProgress;
   String? error;
@@ -42,21 +43,44 @@ class _VideoPlayerPageState extends ConsumerState<VideoPlayerPage> {
   @override
   void initState() {
     super.initState();
-    var machine = ref.read(selectedMachineProvider).requireValue!;
-    var dio = ref.read(dioClientProvider(machine.uuid));
-    var fileUri = widget.file.downloadUri(Uri.tryParse(dio.options.baseUrl))!;
+    _initPlayer();
+  }
 
-    Map<String, String> headers = dio.options.headers.cast<String, String>();
+  Future<void> _initPlayer() async {
+    final machine = ref.read(selectedMachineProvider).requireValue!;
+    final dio = ref.read(dioClientProvider(machine.uuid));
+    final fileUri = widget.file.downloadUri(Uri.tryParse(dio.options.baseUrl))!;
 
-    videoPlayerController = CachedVideoPlayerPlusController.networkUrl(fileUri, httpHeaders: headers)
-      ..initialize()
+    // OIDC: the headers may carry a Bearer token that is only available asynchronously.
+    final Map<String, String> headers;
+    try {
+      headers = await ref.read(machineMediaHeadersProvider(machine.uuid).future);
+    } catch (err) {
+      if (!mounted) return;
+      talker.warning('Could not resolve media headers...', err);
+      setState(() {
+        loading = false;
+        error = err.runtimeType.toString();
+      });
+      return;
+    }
+    if (!mounted) return;
+
+    final controller = CachedVideoPlayerPlusController.networkUrl(fileUri, httpHeaders: headers);
+    videoPlayerController = controller;
+    controller
+          .initialize()
           .then(
-            (value) => setState(() {
-              loading = false;
-              videoPlayerController.play();
-            }),
+            (value) {
+              if (!mounted) return;
+              setState(() {
+                loading = false;
+                controller.play();
+              });
+            },
           )
           .catchError((err) {
+            if (!mounted) return;
             setState(() {
               talker.warning('Could not load video File...', err);
               loading = false;
@@ -66,7 +90,7 @@ class _VideoPlayerPageState extends ConsumerState<VideoPlayerPage> {
 
     _customVideoPlayerController = CustomVideoPlayerController(
       context: context,
-      videoPlayerController: videoPlayerController,
+      videoPlayerController: controller,
     );
   }
 
@@ -110,7 +134,7 @@ class _VideoPlayerPageState extends ConsumerState<VideoPlayerPage> {
         body: Text('Error while loading file: $error'),
       );
     } else {
-      body = CustomVideoPlayer(customVideoPlayerController: _customVideoPlayerController);
+      body = CustomVideoPlayer(customVideoPlayerController: _customVideoPlayerController!);
     }
 
     return Scaffold(
@@ -206,8 +230,8 @@ class _VideoPlayerPageState extends ConsumerState<VideoPlayerPage> {
   @override
   void dispose() {
     downloadStreamSub?.cancel();
-    _customVideoPlayerController.dispose();
-    videoPlayerController.dispose();
+    _customVideoPlayerController?.dispose();
+    videoPlayerController?.dispose();
     super.dispose();
   }
 }

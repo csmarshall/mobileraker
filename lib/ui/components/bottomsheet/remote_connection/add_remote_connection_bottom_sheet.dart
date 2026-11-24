@@ -267,6 +267,7 @@ class _ManualTab extends ConsumerWidget {
                 ]),
               ),
               HttpHeadersFormField(name: 'alt.httpHeaders', initialValue: model.remoteInterface?.httpHeaders ?? const {}),
+              const _OidcSection(),
               if (model.activeClientType == ClientType.manual)
                 TextButton.icon(
                   onPressed: () => controller.removeRemoteConnection(false),
@@ -287,6 +288,77 @@ class _ManualTab extends ConsumerWidget {
         if (model.activeClientType != null && model.activeClientType != ClientType.manual)
           const Padding(padding: EdgeInsets.all(8.0), child: _ActiveServiceInfo()),
         SizedBox(height: MediaQuery.viewPaddingOf(context).bottom),
+      ],
+    );
+  }
+}
+
+class _OidcSection extends ConsumerWidget {
+  const _OidcSection();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.watch(addRemoteConnectionBottomSheetControllerProvider.notifier);
+    final oidc = ref.watch(addRemoteConnectionBottomSheetControllerProvider.select((m) => m.remoteInterface?.oidc));
+    final hasStoredSecret = oidc?.hasClientSecret ?? false;
+    final formKey = ref.watch(formKeyProvider);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionHeader(title: tr('oidc.section_title')),
+        Text('oidc.section_description', style: Theme.of(context).textTheme.bodySmall).tr(),
+        FormBuilderTextField(
+          name: 'oidc.issuer',
+          keyboardType: TextInputType.url,
+          autocorrect: false,
+          decoration: InputDecoration(
+            labelText: tr('oidc.issuer_label'),
+            helperText: tr('oidc.issuer_hint'),
+            hintText: 'https://auth.example.com',
+          ),
+          initialValue: oidc?.issuer.toString(),
+          // Re-validate whenever the other fields change is not needed: this runs on save and on interaction
+          validator: (value) => controller.validateOidc(value),
+          onChanged: (_) => formKey.currentState?.fields['oidc.clientId']?.validate(),
+        ),
+        FormBuilderTextField(
+          name: 'oidc.clientId',
+          autocorrect: false,
+          decoration: InputDecoration(labelText: tr('oidc.client_id_label')),
+          initialValue: oidc?.clientId,
+          validator: (value) {
+            final issuer = formKey.currentState?.fields['oidc.issuer']?.value as String?;
+            if ((issuer?.trim().isNotEmpty ?? false) && (value?.trim().isEmpty ?? true)) {
+              return tr('oidc.client_id_required');
+            }
+            return null;
+          },
+        ),
+        FormBuilderTextField(
+          name: 'oidc.scopes',
+          autocorrect: false,
+          decoration: InputDecoration(labelText: tr('oidc.scopes_label')),
+          initialValue: (oidc?.scopes ?? const ['openid', 'profile', 'offline_access']).join(' '),
+        ),
+        FormBuilderTextField(
+          name: 'oidc.secret',
+          obscureText: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          // Never prefilled: the stored secret is not readable from here, only replaceable or removable.
+          decoration: InputDecoration(
+            labelText: tr('oidc.client_secret_label'),
+            helperText: hasStoredSecret ? tr('oidc.client_secret_stored') : null,
+            helperMaxLines: 2,
+          ),
+        ),
+        if (hasStoredSecret)
+          FormBuilderCheckbox(
+            name: 'oidc.clearSecret',
+            initialValue: false,
+            title: const Text('oidc.client_secret_clear').tr(),
+          ),
       ],
     );
   }
