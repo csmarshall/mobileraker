@@ -138,12 +138,24 @@ void main() {
       adapter.requests.where((r) => r.uri.path == '/token');
   String log() => talker.history.map((e) => e.message ?? '').join('\n');
 
+  test('any other error (not just OidcException/PlatformException) becomes an OidcLoginFailure, without its message', () async {
+    browser = (_) async => throw StateError('SECRET-detail');
+    final result = await service().signIn(uuid, plain);
+    expect(
+      result,
+      isA<OidcLoginFailure>().having((f) => f.error, 'error', isA<OidcUnexpectedException>()),
+    );
+    expect(result.toString(), isNot(contains('SECRET')));
+    expect(log(), isNot(contains('SECRET')));
+    expect(log(), contains('StateError'));
+  });
+
   test(
     'happy path stores tokens and the session becomes authenticated',
     () async {
       final result = await service().signIn(uuid, plain);
       expect(result, isA<OidcLoginSuccess>());
-      final stored = await store().readTokens(uuid);
+      final stored = await store().readTokens(uuid, fingerprint: oidcConfigFingerprint(plain));
       expect(stored?.accessToken, 'AT-secret');
       expect(stored?.refreshToken, 'RT-secret');
       expect(
@@ -188,7 +200,7 @@ void main() {
         isA<OidcStateMismatchException>(),
       ),
     );
-    expect(await store().readTokens(uuid), isNull);
+    expect(await store().readTokens(uuid, fingerprint: oidcConfigFingerprint(plain)), isNull);
     expect(tokenCalls(), isEmpty);
     expect(session(plain), isA<OidcSignedOut>());
   });
@@ -199,7 +211,7 @@ void main() {
       message: 'User canceled login',
     );
     expect(await service().signIn(uuid, plain), isA<OidcLoginCancelled>());
-    expect(await store().readTokens(uuid), isNull);
+    expect(await store().readTokens(uuid, fingerprint: oidcConfigFingerprint(plain)), isNull);
   });
 
   test('other browser errors fail with only the code', () async {
@@ -234,7 +246,7 @@ void main() {
         ),
       ),
     );
-    expect(await store().readTokens(uuid), isNull);
+    expect(await store().readTokens(uuid, fingerprint: oidcConfigFingerprint(plain)), isNull);
   });
 
   test('discovery failure fails and the browser is never launched', () async {
@@ -262,7 +274,7 @@ void main() {
         isA<OidcTokenException>(),
       ),
     );
-    expect(await store().readTokens(uuid), isNull);
+    expect(await store().readTokens(uuid, fingerprint: oidcConfigFingerprint(plain)), isNull);
   });
 
   test(

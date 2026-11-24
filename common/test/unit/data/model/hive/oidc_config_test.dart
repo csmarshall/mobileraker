@@ -167,5 +167,19 @@ void main() {
       expect(read.remoteUri, base.remoteUri);
       expect(read.oidc, isNull);
     });
+
+    test('corrupt stored oidc JSON degrades to null instead of throwing', () {
+      for (final bad in <Map<String, dynamic>>[
+        {},
+        {'issuer': 'not a uri', 'clientId': 'c'},
+        {'issuer': 'http://insecure.example.com/', 'clientId': 'c'},
+        {'issuer': 5, 'clientId': 'c'},
+        {'issuer': 'https://auth.example.com/', 'clientId': ''},
+      ]) {
+        final ri = RemoteInterface(remoteUri: Uri.parse('https://r.example.com'), oidcJson: bad);
+        expect(() => ri.oidc, returnsNormally, reason: '$bad');
+        expect(ri.oidc, isNull, reason: '$bad');
+      }
+    });
   });
 }

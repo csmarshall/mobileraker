@@ -128,8 +128,14 @@ class JsonRpcClient {
   /// Token used by the most recent handshake (OIDC only).
   String? _lastToken;
 
-  /// True once the single forced-refresh reconnect was spent; reset when a handshake succeeds.
+  /// True once the single forced-refresh reconnect was spent. Reset when a handshake succeeds, at the start of every
+  /// explicit [openChannel]/[ensureConnection], and when the forced refresh failed for a transient reason: only a real
+  /// "rejected, refreshed, rejected again" sequence may end in sign-in required.
   bool _forcedRetryUsed = false;
+
+  /// Bumped by every connect attempt. An attempt that finds a newer number after an await was superseded: it must not
+  /// touch shared fields and must not leave a channel behind.
+  int _connectGen = 0;
 
   final HttpClient _httpClient;
 
@@ -176,12 +182,17 @@ class JsonRpcClient {
 
   /// Initialization the WebSockets connection with the server
   Future<bool> openChannel() {
+    _forcedRetryUsed = false;
     return _tryConnect();
   }
 
-  /// Closes the WebSocket communication
+  /// Closes the WebSocket communication. The subscription is cancelled first so that closing a channel on purpose
+  /// (a new connect attempt, dispose) is not mistaken for the server dropping it and does not trigger a reconnect.
   _resetChannel() {
+    _channelSub?.cancel();
+    _channelSub = null;
     _channel?.sink.close(WebSocketStatus.normalClosure).ignore();
+    _channel = null;
   }
 
   /// Ensures that the ws is still connected.
@@ -265,29 +276,44 @@ class JsonRpcClient {
   }
 
   /// [token] skips the supplier (used by the one forced-refresh reconnect, which already has the fresh token).
+  ///
+  /// Latest attempt wins: a call that is superseded by a newer one (the supplier await is a real gap) returns false
+  /// without touching shared state or leaving a channel open.
   Future<bool> _tryConnect({String? token}) async {
+    final gen = ++_connectGen;
+    bool superseded() => gen != _connectGen;
+
     talker.info('$logPrefix Trying to connect');
     curState = ClientState.connecting;
     _resetChannel();
 
     final supplier = accessTokenSupplier;
-    _effectiveHeaders = headers;
-    _lastToken = null;
+    var effectiveHeaders = headers;
+    String? usedToken;
     if (supplier != null) {
       try {
-        token ??= await supplier();
+        token ??= await guardOidc(() => supplier());
       } on OidcException catch (e) {
+        if (superseded()) return false;
         _updateError(e);
         return false;
       }
+      if (superseded()) return false;
       if (token == null) {
         // Never connect with an empty/absent Bearer: the user has to sign in.
         _updateError(const OidcSignInRequiredException());
         return false;
       }
-      _lastToken = token;
-      _effectiveHeaders = {...headers, 'Authorization': 'Bearer $token'};
+      usedToken = token;
+      // Replace (case-insensitively) rather than add: a user header `authorization` would otherwise be sent twice.
+      effectiveHeaders = {
+        for (final e in headers.entries)
+          if (e.key.toLowerCase() != 'authorization') e.key: e.value,
+        'Authorization': 'Bearer $token',
+      };
     }
+    _effectiveHeaders = effectiveHeaders;
+    _lastToken = usedToken;
 
     talker.info('$logPrefix Using headers $headersLogSafe');
     talker.info('$logPrefix Using timeout $timeout');
@@ -295,6 +321,7 @@ class JsonRpcClient {
     // Since obico is not closing/terminating the websocket connection in case of statusCode errors like limit reached, we need to send a good old http request.
     if (clientType == ClientType.obico) {
       var obicoValid = await _obicoConnectionIsValid(_httpClient);
+      if (superseded()) return false;
       if (!obicoValid) {
         talker.info('$logPrefix Obico connection is not valid, aborting opening of websocket');
         return false;
@@ -339,6 +366,11 @@ class JsonRpcClient {
     );
 
     return ioChannel.ready.then((value) {
+      if (superseded()) {
+        // A newer attempt already closed this channel (its _resetChannel); make sure nothing stays open.
+        ioChannel.sink.close(WebSocketStatus.normalClosure).ignore();
+        return false;
+      }
       _forcedRetryUsed = false;
       curState = ClientState.connected;
       talker.info('$logPrefix IOWebSocketChannel reported READY!');
@@ -414,6 +446,8 @@ class JsonRpcClient {
   }
 
   _onChannelDone(WebSocketChannel ioChannel) async {
+    // A channel that was replaced (new connect attempt) closing is not a lost connection.
+    if (!identical(ioChannel, _channel)) return;
     if (_disposed) {
       talker.info('$logPrefix WS-Stream is DONE!');
       return;
@@ -442,7 +476,8 @@ class JsonRpcClient {
       talker.info('$logPrefix Reconnecting is not possible, because the close code is 1002 (protocol error)');
       return;
     }
-    openChannel();
+    // Not openChannel(): an automatic reconnect is not an explicit one and must not reset the forced-retry budget.
+    _tryConnect();
   }
 
   _onChannelClosedAbnormally() async {
@@ -476,6 +511,7 @@ class JsonRpcClient {
   /// and nothing reconnects until the next explicit [openChannel]/[ensureConnection].
   Future<void> _retryAfterAuthRejection() async {
     if (_disposed) return;
+    final gen = _connectGen;
     final stale = _lastToken;
     if (_forcedRetryUsed) {
       talker.warning('$logPrefix Handshake rejected again after token refresh, sign-in required');
@@ -485,11 +521,17 @@ class JsonRpcClient {
     _forcedRetryUsed = true;
     final String? fresh;
     try {
-      fresh = await accessTokenSupplier!(forceRefresh: true, staleToken: stale);
+      fresh = await guardOidc(() => accessTokenSupplier!(forceRefresh: true, staleToken: stale));
     } on OidcException catch (e) {
-      _updateError(e);
+      // A transient failure (offline, storage, token endpoint down) did not show that the token is bad: the next
+      // connect must get its forced refresh again.
+      if (e is OidcNetworkException || e is OidcStorageException || e is OidcUnexpectedException || e is OidcTokenException || e is OidcDiscoveryException) {
+        _forcedRetryUsed = false;
+      }
+      if (gen == _connectGen) _updateError(e);
       return;
     }
+    if (gen != _connectGen) return; // an explicit connect started meanwhile and owns the state now
     if (fresh == null || fresh == stale) {
       _updateError(const OidcSignInRequiredException());
       return;
@@ -500,6 +542,10 @@ class JsonRpcClient {
   }
 
   /// 401, or a redirect that leaves the host (an IdP login page).
+  ///
+  /// Known limitation: an IdP on the SAME host as the printer cannot be told apart from an ordinary redirect of the
+  /// application itself, so a same-host redirect is NOT treated as an auth failure (no forced refresh). Treating every
+  /// same-host redirect as one would turn normal Moonraker redirects into refresh loops.
   static bool _isAuthRejection(HttpClientResponse response, Uri requestUri) {
     final status = response.statusCode;
     if (status == 401) return true;

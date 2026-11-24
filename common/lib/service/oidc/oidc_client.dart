@@ -9,6 +9,9 @@ import 'package:common/data/model/hive/oidc_config.dart';
 import 'package:common/service/oidc/oidc_exceptions.dart';
 import 'package:dio/dio.dart';
 
+/// Lifetime assumed when the token endpoint sends no (or an unparsable) `expires_in`.
+const Duration oidcDefaultExpiresIn = Duration(seconds: 3600);
+
 class OidcProviderMetadata {
   const OidcProviderMetadata({
     required this.issuer,
@@ -24,11 +27,14 @@ class OidcProviderMetadata {
 }
 
 class OidcTokens {
-  const OidcTokens({required this.accessToken, required this.expiresAt, this.refreshToken});
+  const OidcTokens({required this.accessToken, required this.expiresAt, this.refreshToken, this.issuedAt});
 
   final String accessToken;
   final String? refreshToken;
   final DateTime expiresAt;
+
+  /// When the token was issued. Null for records stored before this field existed.
+  final DateTime? issuedAt;
 
   /// Throws [FormatException] if the map is not a valid token record.
   factory OidcTokens.fromJson(Map<String, dynamic> json) {
@@ -37,8 +43,15 @@ class OidcTokens {
     final expires = json['expires_at'];
     if (access is! String || access.isEmpty) throw const FormatException('invalid token record');
     if (refresh != null && refresh is! String) throw const FormatException('invalid token record');
+    final issued = json['issued_at'];
     if (expires is! String) throw const FormatException('invalid token record');
-    return OidcTokens(accessToken: access, refreshToken: refresh as String?, expiresAt: DateTime.parse(expires).toUtc());
+    if (issued != null && issued is! String) throw const FormatException('invalid token record');
+    return OidcTokens(
+      accessToken: access,
+      refreshToken: refresh as String?,
+      expiresAt: DateTime.parse(expires).toUtc(),
+      issuedAt: issued == null ? null : DateTime.parse(issued as String).toUtc(),
+    );
   }
 
   /// Contains the secrets in clear text; only for secure storage.
@@ -46,6 +59,7 @@ class OidcTokens {
     'access_token': accessToken,
     'refresh_token': ?refreshToken,
     'expires_at': expiresAt.toUtc().toIso8601String(),
+    'issued_at': ?issuedAt?.toUtc().toIso8601String(),
   };
 
   @override
@@ -207,12 +221,14 @@ class OidcClient {
       throw OidcTokenException(error: 'unsupported_token_type', statusCode: status);
     }
     final expiresIn = json['expires_in'];
-    final seconds = expiresIn is num ? expiresIn.toInt() : int.tryParse('$expiresIn') ?? 0;
+    final seconds = expiresIn is num ? expiresIn.toInt() : int.tryParse('$expiresIn') ?? oidcDefaultExpiresIn.inSeconds;
+    final issuedAt = _clock();
     final rt = json['refresh_token'];
     return OidcTokens(
       accessToken: access,
       refreshToken: rt is String && rt.isNotEmpty ? rt : fallbackRefreshToken,
-      expiresAt: _clock().add(Duration(seconds: seconds)),
+      expiresAt: issuedAt.add(Duration(seconds: seconds)),
+      issuedAt: issuedAt,
     );
   }
 

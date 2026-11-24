@@ -89,3 +89,34 @@ class OidcBrowserException extends OidcException {
   @override
   String toString() => 'OidcBrowserException: $code';
 }
+
+/// Secure storage could not be read or written. Retrying later may work; this is NOT "no credentials".
+/// Only the runtime type of the underlying error is kept (platform messages can contain key names or values).
+class OidcStorageException extends OidcException {
+  const OidcStorageException(this.errorType);
+  final String errorType;
+
+  @override
+  String toString() => 'OidcStorageException: $errorType';
+}
+
+/// Any other error escaping the OIDC machinery (e.g. a disposed ref). Carries only the runtime type.
+class OidcUnexpectedException extends OidcException {
+  const OidcUnexpectedException(this.errorType);
+  final String errorType;
+
+  @override
+  String toString() => 'OidcUnexpectedException: $errorType';
+}
+
+/// Runs [body] and maps every error that is not an [OidcException] to an [OidcUnexpectedException], so callers only
+/// ever have to deal with typed OIDC errors.
+Future<T> guardOidc<T>(Future<T> Function() body) async {
+  try {
+    return await body();
+  } on OidcException {
+    rethrow;
+  } catch (e) {
+    throw OidcUnexpectedException(e.runtimeType.toString());
+  }
+}

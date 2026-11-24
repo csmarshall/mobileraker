@@ -209,6 +209,17 @@ void main() {
       expect(t.expiresAt, now.add(const Duration(seconds: 300)));
     });
 
+    test('missing or unparsable expires_in falls back to the default lifetime and records issuedAt', () async {
+      for (final bad in <Object?>[null, 'soon', <String>[]]) {
+        final a = _FakeAdapter((_) => (status: 200, body: {...tokenBody(), 'expires_in': bad}));
+        final t = await clientFor(a).exchangeCode(
+          metadata: metadata, config: config, code: _secretCode, redirectUri: redirect, codeVerifier: _secretVerifier);
+        expect(t.expiresAt, now.add(oidcDefaultExpiresIn), reason: '$bad');
+        expect(t.issuedAt, now);
+      }
+      expect(oidcDefaultExpiresIn, const Duration(seconds: 3600));
+    });
+
     test('client_secret_basic form-urlencodes id and secret', () async {
       final a = _FakeAdapter((_) => (status: 200, body: tokenBody()));
       final cfg = OidcConfig.create(issuer: Uri.parse('https://auth.example.com/realm'), clientId: 'my id:1', hasClientSecret: true);

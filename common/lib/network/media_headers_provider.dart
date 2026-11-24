@@ -5,6 +5,7 @@
 
 import 'package:common/network/dio_provider.dart';
 import 'package:common/network/jrpc_client_provider.dart';
+import 'package:common/service/oidc/oidc_exceptions.dart';
 import 'package:common/service/oidc/oidc_session.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -24,7 +25,7 @@ Future<Map<String, String>> machineMediaHeaders(Ref ref, String machineUUID) asy
   final oidc = watchOidcConfig(ref, machineUUID, clientType);
   if (oidc == null) return staticHeaders;
 
-  final token = await ref.read(oidcSessionProvider(machineUUID, oidc).notifier).accessToken();
+  final token = await guardOidc(() => ref.read(oidcSessionProvider(machineUUID, oidc).notifier).accessToken());
   if (token == null) return staticHeaders;
   return {...staticHeaders, 'Authorization': 'Bearer $token'};
 }

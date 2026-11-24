@@ -14,6 +14,7 @@ import 'package:common/service/machine_service.dart';
 import 'package:common/service/moonraker/file_service.dart';
 import 'package:common/service/oidc/oidc_client.dart';
 import 'package:common/service/oidc/oidc_credential_store.dart';
+import 'package:common/service/oidc/oidc_exceptions.dart';
 import 'package:common/service/oidc/oidc_session.dart';
 import 'package:common/service/selected_machine_service.dart';
 import 'package:dio/dio.dart';
@@ -24,9 +25,13 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 class _Store extends OidcCredentialStore {
   _Store() : super(const FlutterSecureStorage());
   OidcTokens? tokens;
+  Object? readError;
 
   @override
-  Future<OidcTokens?> readTokens(String uuid) async => tokens;
+  Future<OidcTokens?> readTokens(String uuid, {required String fingerprint}) async {
+    if (readError != null) throw readError!;
+    return tokens;
+  }
 
   @override
   Future<String?> readClientSecret(String uuid) async => null;
@@ -66,6 +71,7 @@ void main() {
 
   ProviderContainer containerFor(Machine m, ClientType type, _Store store) {
     final c = ProviderContainer(
+      retry: (_, _) => null, // an erroring provider must surface its error, not be retried with backoff
       overrides: [
         machineProvider(uuid).overrideWith((ref) async => m),
         jrpcClientTypeProvider(uuid).overrideWithValue(type),
@@ -110,6 +116,16 @@ void main() {
       expect(h['X-Remote'], 'b');
     },
   );
+
+  test('a non-OidcException while resolving the token surfaces as a typed OidcException', () async {
+    final c = containerFor(machine(oidc: oidcCfg), ClientType.manual, _Store()..readError = StateError('SECRET-detail'));
+    await c.read(machineProvider(uuid).future);
+    c.listen(machineMediaHeadersProvider(uuid), (_, _) {});
+    await expectLater(
+      c.read(machineMediaHeadersProvider(uuid).future),
+      throwsA(isA<OidcUnexpectedException>().having((e) => e.toString(), 'toString', isNot(contains('SECRET')))),
+    );
+  });
 
   test(
     'manual client without OIDC: identical to the Dio base headers',

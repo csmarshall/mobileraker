@@ -149,6 +149,10 @@ class OidcLoginService {
       // e.g. an unparsable callback URL; the message may echo it, so it is dropped.
       _warn('OIDC sign-in failed at step "$step": FormatException');
       return const OidcLoginFailure(OidcBrowserException('invalid_callback'));
+    } catch (e) {
+      // Anything else (StateError of a disposed ref, ...): only the type is kept, messages may carry secrets.
+      _warn('OIDC sign-in failed at step "$step": ${e.runtimeType}');
+      return OidcLoginFailure(OidcUnexpectedException(e.runtimeType.toString()));
     }
   }
 

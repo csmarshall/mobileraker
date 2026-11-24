@@ -23,6 +23,9 @@ class _Server {
       []; // Authorization of plain (non-upgrade) requests
   final List<WebSocket> sockets = [];
 
+  /// Number of Authorization header values on every upgrade request.
+  final List<int> upgradeAuthCounts = [];
+
   static Future<_Server> start({int rejectWith = 401}) async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final s = _Server._(server, rejectWith);
@@ -35,8 +38,10 @@ class _Server {
   int get attempts => upgradeAuth.length;
 
   Future<void> _handle(HttpRequest req) async {
-    final auth = req.headers.value('authorization');
+    final all = req.headers['authorization'];
+    final auth = all == null ? null : all.join(', ');
     final isUpgrade = WebSocketTransformer.isUpgradeRequest(req);
+    if (isUpgrade) upgradeAuthCounts.add(all?.length ?? 0);
     (isUpgrade ? upgradeAuth : probeAuth).add(auth);
     if (auth == 'Bearer good') {
       if (isUpgrade) {
@@ -219,6 +224,83 @@ void main() {
         expect(server.attempts, 0);
       },
     );
+
+    test('a network-failed forced refresh does not burn the single forced retry: a later genuine 401 still gets one',
+        () async {
+      var failNextForced = true;
+      var round = 0;
+      final forced = <String?>[];
+      final client = make(
+        supplier: ({bool forceRefresh = false, String? staleToken}) async {
+          if (!forceRefresh) return 'expired${round++}';
+          forced.add(staleToken);
+          if (failNextForced) {
+            failNextForced = false;
+            throw const OidcNetworkException('offline');
+          }
+          return 'good';
+        },
+      );
+      await client.openChannel();
+      await _waitFor(() => client.errorReason is OidcNetworkException);
+      expect(client.errorReason, isA<OidcNetworkException>());
+      expect(client.curState, ClientState.error);
+
+      // Network is back; the next explicit connect meets a genuine 401 and must still get its forced refresh.
+      await client.openChannel();
+      await _waitFor(() => client.curState == ClientState.connected);
+      expect(client.curState, ClientState.connected);
+      expect(forced, ['expired0', 'expired1']);
+    });
+
+    test('overlapping openChannel calls leave exactly one live channel', () async {
+      final client = make(
+        supplier: ({bool forceRefresh = false, String? staleToken}) async {
+          await Future<void>.delayed(const Duration(milliseconds: 80));
+          return 'good';
+        },
+      );
+      final a = client.openChannel();
+      final b = client.openChannel();
+      await Future.wait([a, b]);
+      await _waitFor(() => client.curState == ClientState.connected);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(client.curState, ClientState.connected);
+      final live = server.sockets.where((s) => s.readyState == WebSocket.open).length;
+      expect(live, 1);
+    });
+
+    test('a non-OidcException from the supplier ends in an OidcException error state, not stuck in connecting', () async {
+      final client = make(
+        supplier: ({bool forceRefresh = false, String? staleToken}) async => throw StateError('SECRET-detail'),
+      );
+      expect(await client.openChannel(), isFalse);
+      expect(client.curState, ClientState.error);
+      expect(client.errorReason, isA<OidcUnexpectedException>());
+      expect(client.errorReason.toString(), isNot(contains('SECRET')));
+      expect(server.attempts, 0);
+    });
+
+    test('a non-OidcException from the forced refresh also ends in an error state', () async {
+      final client = make(
+        supplier: ({bool forceRefresh = false, String? staleToken}) async =>
+            forceRefresh ? throw StateError('x') : 'expired',
+      );
+      await client.openChannel();
+      await _waitFor(() => client.errorReason is OidcUnexpectedException);
+      expect(client.errorReason, isA<OidcUnexpectedException>());
+      expect(client.curState, ClientState.error);
+    });
+
+    test('user headers containing a lowercase authorization are replaced, never duplicated', () async {
+      final client = make(
+        headers: {'authorization': 'Basic abc', 'X-Test': 'a'},
+        supplier: ({bool forceRefresh = false, String? staleToken}) async => 'good',
+      );
+      expect(await client.openChannel(), isTrue);
+      expect(server.upgradeAuth, ['Bearer good']);
+      expect(server.upgradeAuthCounts, [1]);
+    });
 
     test('Authorization / token never appear in the log', () async {
       final client = make(

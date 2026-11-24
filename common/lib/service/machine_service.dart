@@ -19,6 +19,7 @@ import 'package:common/service/demo/demo_printer.dart';
 import 'package:common/service/machine_last_seen_service.dart';
 import 'package:common/service/obico/obico_tunnel_service.dart';
 import 'package:common/service/oidc/oidc_cleanup.dart';
+import 'package:common/service/oidc/oidc_credential_store.dart';
 import 'package:common/service/selected_machine_service.dart';
 import 'package:common/util/extensions/analytics_extension.dart';
 import 'package:common/util/extensions/logging_extension.dart';
@@ -277,12 +278,18 @@ class MachineService {
   // final MachineSettingsMoonrakerRepository _machineSettingsRepository;
 
   Future<void> updateMachine(Machine machine) async {
-    // OIDC removed from the remote interface (or the interface itself): its tokens and client secret are now orphans.
+    // The stored credentials belong to ONE identity (issuer + clientId) and the secret to the "has a secret" flag. If
+    // OIDC was removed, the identity changed or the secret was dropped, they are orphans (or would be sent to a
+    // different IdP) and the session of the OLD config must go too. Scopes and adding a secret keep the session.
     final previousOidc = (await _machineRepo.get(uuid: machine.uuid))?.remoteInterface?.oidc;
-    final removedOidc = previousOidc != null && machine.remoteInterface?.oidc == null;
+    final nextOidc = machine.remoteInterface?.oidc;
+    final dropOidcCredentials = previousOidc != null &&
+        (nextOidc == null ||
+            oidcConfigFingerprint(previousOidc) != oidcConfigFingerprint(nextOidc) ||
+            (previousOidc.hasClientSecret && !nextOidc.hasClientSecret));
 
     await _machineRepo.update(machine);
-    if (removedOidc) await clearOidcCredentials(ref, machine.uuid, previousOidc);
+    if (dropOidcCredentials) await clearOidcCredentials(ref, machine.uuid, previousOidc);
     talker.info('Updated machine: ${machine.logName}');
     ref.read(analyticsProvider).logEvent(name: 'updated_machine');
     // machineProvider self-invalidates via hiveBoxEventsProvider when the Hive write above fires.

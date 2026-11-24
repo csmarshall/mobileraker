@@ -82,6 +82,27 @@ void main() {
     expect(a.seen, isEmpty);
   });
 
+  test('a non-OidcException from the token function (e.g. StateError of a disposed ref) becomes a typed error', () async {
+    final a = _Adapter((_, _) => _status(200));
+    final dio = dioWith(a, ({forceRefresh = false, staleToken}) async => throw StateError('SECRET-detail'));
+    await expectLater(
+      dio.get('/x'),
+      throwsA(
+        isA<DioException>().having((e) => e.error, 'error', isA<OidcUnexpectedException>()).having((e) => e.toString(), 'toString', isNot(contains('SECRET'))),
+      ),
+    );
+    expect(a.seen, isEmpty);
+  });
+
+  test('a non-OidcException from the forced refresh after a 401 becomes a typed error', () async {
+    final a = _Adapter((_, _) => _status(401));
+    final dio = dioWith(a, ({forceRefresh = false, staleToken}) async => forceRefresh ? throw StateError('x') : 'AT1');
+    await expectLater(
+      dio.get('/x'),
+      throwsA(isA<DioException>().having((e) => e.error, 'error', isA<OidcUnexpectedException>())),
+    );
+  });
+
   test('401 -> one forced refresh with stale token, one retry with new token', () async {
     final calls = <({bool force, String? stale})>[];
     final a = _Adapter((o, n) => n == 1 ? _status(401) : _status(200));
@@ -258,10 +279,10 @@ class _MemStore extends OidcCredentialStore {
   OidcTokens? tokens;
 
   @override
-  Future<OidcTokens?> readTokens(String uuid) async => tokens;
+  Future<OidcTokens?> readTokens(String uuid, {required String fingerprint}) async => tokens;
 
   @override
-  Future<void> writeTokens(String uuid, OidcTokens t) async {
+  Future<void> writeTokens(String uuid, OidcTokens t, {required String fingerprint}) async {
     await Future<void>.delayed(Duration.zero);
     tokens = t;
   }

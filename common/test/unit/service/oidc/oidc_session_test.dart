@@ -22,12 +22,18 @@ class _FakeStore extends OidcCredentialStore {
   final List<String> events;
   OidcTokens? tokens;
   String? secret;
+  int reads = 0;
+  OidcException? readError;
 
   @override
-  Future<OidcTokens?> readTokens(String uuid) async => tokens;
+  Future<OidcTokens?> readTokens(String uuid, {required String fingerprint}) async {
+    reads++;
+    if (readError != null) throw readError!;
+    return tokens;
+  }
 
   @override
-  Future<void> writeTokens(String uuid, OidcTokens t) async {
+  Future<void> writeTokens(String uuid, OidcTokens t, {required String fingerprint}) async {
     await Future<void>.delayed(Duration.zero);
     events.add('write');
     tokens = t;
@@ -131,7 +137,7 @@ void main() {
     expect(await session().accessToken(), 'AT-old');
     expect(client.calls, isEmpty);
 
-    store.tokens = tok('AT-old', valid: oidcRefreshSkew);
+    await session().setTokens(tok('AT-old', valid: oidcRefreshSkew));
     expect(await session().accessToken(), 'AT-new');
     expect(client.calls, hasLength(1));
   });
@@ -234,7 +240,7 @@ void main() {
     expect(client.calls.last.clientSecret, isNull);
 
     store.secret = 'CS-secret';
-    store.tokens = tok('AT-old', valid: const Duration(seconds: -1));
+    await session().setTokens(tok('AT-old', valid: const Duration(seconds: -1)));
     await session().accessToken();
     expect(client.calls.last.clientSecret, 'CS-secret');
   });
@@ -249,6 +255,142 @@ void main() {
     expect(store.tokens, isNull);
     expect(store.secret, 'CS-secret');
     expect(state(), isA<OidcSignedOut>());
+  });
+
+  group('config identity / races / cache', () {
+    test('refresh in flight + setTokens: the new tokens survive a successful stale refresh', () async {
+      store.tokens = tok('AT-old', valid: const Duration(seconds: -1));
+      final gate = Completer<OidcTokens>();
+      client.handler = (_) => gate.future;
+      final pending = session().accessToken();
+      await Future<void>.delayed(Duration.zero);
+      expect(client.calls, hasLength(1));
+
+      await session().setTokens(tok('AT-user', rt: 'RT-user'));
+      gate.complete(tok('AT-stale-refresh', rt: 'RT-stale'));
+
+      expect(await pending, 'AT-user');
+      expect(store.tokens!.accessToken, 'AT-user');
+      expect(store.tokens!.refreshToken, 'RT-user');
+      expect((state() as OidcAuthenticated).expiresAt, now.add(const Duration(minutes: 5)));
+      expect(await session().accessToken(), 'AT-user');
+    });
+
+    test('refresh in flight + setTokens: a stale invalid_grant does not clear the new tokens', () async {
+      store.tokens = tok('AT-old', valid: const Duration(seconds: -1));
+      final gate = Completer<OidcTokens>();
+      client.handler = (_) => gate.future;
+      final pending = session().accessToken();
+      await Future<void>.delayed(Duration.zero);
+
+      await session().setTokens(tok('AT-user', rt: 'RT-user'));
+      gate.completeError(const OidcInvalidGrantException());
+
+      expect(await pending, 'AT-user');
+      expect(store.tokens!.accessToken, 'AT-user');
+      expect(state(), isA<OidcAuthenticated>());
+      expect(events, isNot(contains('clear')));
+    });
+
+    test('refresh in flight + signOut: nothing is resurrected and the result is null', () async {
+      store.tokens = tok('AT-old', valid: const Duration(seconds: -1));
+      final gate = Completer<OidcTokens>();
+      client.handler = (_) => gate.future;
+      final pending = session().accessToken();
+      await Future<void>.delayed(Duration.zero);
+
+      await session().signOut();
+      gate.complete(tok('AT-stale-refresh', rt: 'RT-stale'));
+
+      expect(await pending, isNull);
+      expect(store.tokens, isNull);
+      expect(state(), isA<OidcSignedOut>());
+    });
+
+    test('refresh in flight + cleanup (provider invalidated): no resurrection in the store, no state write', () async {
+      store.tokens = tok('AT-old', valid: const Duration(seconds: -1));
+      final gate = Completer<OidcTokens>();
+      client.handler = (_) => gate.future;
+      final pending = session().accessToken();
+      await Future<void>.delayed(Duration.zero);
+
+      store.tokens = null; // what clearAll does
+      events.clear();
+      container.invalidate(oidcSessionProvider(uuid, config));
+      gate.complete(tok('AT-stale-refresh', rt: 'RT-stale'));
+
+      expect(await pending, isNull);
+      expect(store.tokens, isNull);
+      expect(events, isNot(contains('write')));
+    });
+
+    test('refresh in flight + cleanup: a stale invalid_grant does not touch the store either', () async {
+      store.tokens = tok('AT-old', valid: const Duration(seconds: -1));
+      final gate = Completer<OidcTokens>();
+      client.handler = (_) => gate.future;
+      final pending = session().accessToken();
+      await Future<void>.delayed(Duration.zero);
+
+      store.tokens = null; // what clearAll does
+      events.clear();
+      container.invalidate(oidcSessionProvider(uuid, config));
+      gate.completeError(const OidcInvalidGrantException());
+
+      expect(await pending, isNull);
+      expect(events, isNot(contains('clear')));
+    });
+
+    test('accessToken reads secure storage once, not on every call; setTokens/signOut update the cache', () async {
+      store.tokens = tok('AT-1');
+      expect(await session().accessToken(), 'AT-1');
+      final afterFirst = store.reads;
+      for (var i = 0; i < 5; i++) {
+        expect(await session().accessToken(), 'AT-1');
+      }
+      expect(store.reads, afterFirst);
+
+      await session().setTokens(tok('AT-2'));
+      expect(await session().accessToken(), 'AT-2');
+      await session().signOut();
+      expect(await session().accessToken(), isNull);
+    });
+
+    test('a refreshed token replaces the cached one', () async {
+      store.tokens = tok('AT-old', valid: const Duration(seconds: -1));
+      client.handler = (_) async => tok('AT-new', rt: 'RT1');
+      expect(await session().accessToken(), 'AT-new');
+      final reads = store.reads;
+      expect(await session().accessToken(), 'AT-new');
+      expect(store.reads, reads);
+    });
+
+    test('effective skew is min(60 s, lifetime / 2) using the lifetime at issue; legacy records keep 60 s', () async {
+      client.handler = (_) async => tok('AT-new', rt: 'RT1');
+      // 60 s lifetime -> 30 s skew; 40 s left is still fine.
+      await session().setTokens(
+        OidcTokens(accessToken: 'AT-short', refreshToken: 'RT0', issuedAt: now, expiresAt: now.add(const Duration(seconds: 60))),
+      );
+      now = now.add(const Duration(seconds: 20));
+      expect(await session().accessToken(), 'AT-short');
+      // 25 s left < 30 s skew -> refresh.
+      now = now.add(const Duration(seconds: 15));
+      expect(await session().accessToken(), 'AT-new');
+
+      // Legacy record (no issuedAt), 40 s left -> 60 s skew applies -> refresh.
+      client.calls.clear();
+      await session().setTokens(OidcTokens(accessToken: 'AT-legacy', refreshToken: 'RT0', expiresAt: now.add(const Duration(seconds: 40))));
+      expect(await session().accessToken(), 'AT-new');
+      expect(client.calls, hasLength(1));
+    });
+
+    test('a storage READ error surfaces as OidcStorageException, never sign-in required', () async {
+      store.readError = const OidcStorageException('PlatformException');
+      await expectLater(session().accessToken(), throwsA(isA<OidcStorageException>()));
+      expect(state(), isNot(isA<OidcSignInRequired>()));
+      store.readError = null;
+      store.tokens = tok('AT-1');
+      expect(await session().accessToken(), 'AT-1');
+    });
   });
 
   test('state and toString never contain token strings', () async {

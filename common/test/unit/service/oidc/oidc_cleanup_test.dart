@@ -38,7 +38,7 @@ class _Store extends OidcCredentialStore {
   }
 
   @override
-  Future<OidcTokens?> readTokens(String uuid) async => tokens;
+  Future<OidcTokens?> readTokens(String uuid, {required String fingerprint}) async => tokens;
 
   @override
   Future<String?> readClientSecret(String uuid) async => null;
@@ -176,25 +176,56 @@ void main() {
     },
   );
 
+  test('updateMachine clears when the OIDC config is removed', () async {
+    final store = _Store();
+    final repo = _Repo(machine(oidc: cfg));
+    final c = containerFor(store, repo);
+    await c.read(machineServiceProvider).updateMachine(machine());
+    expect(store.cleared, [uuid]);
+  });
+
   test(
-    'updateMachine clears when the OIDC config is removed, not when it is kept or changed',
+    'updateMachine clears credentials and the OLD session when issuer or clientId change, not when scopes change or a secret is added',
     () async {
-      final store = _Store();
-      final repo = _Repo(machine(oidc: cfg));
-      final c = containerFor(store, repo);
-      final service = c.read(machineServiceProvider);
+      OidcConfig variant({String issuer = 'https://auth.example.com/', String clientId = 'c', List<String>? scopes, bool secret = false}) =>
+          OidcConfig.create(issuer: Uri.parse(issuer), clientId: clientId, scopes: scopes, hasClientSecret: secret);
 
-      final changed = OidcConfig.create(
-        issuer: Uri.parse('https://auth.example.com/'),
-        clientId: 'other',
-      );
-      await service.updateMachine(machine(oidc: changed));
-      expect(store.cleared, isEmpty);
+      final cases = <String, (OidcConfig, bool)>{
+        'clientId': (variant(clientId: 'other'), true),
+        'issuer': (variant(issuer: 'https://other.example.com/'), true),
+        'issuer path': (variant(issuer: 'https://auth.example.com/realm2'), true),
+        'scopes only': (variant(scopes: ['openid']), false),
+        'secret added': (variant(secret: true), false),
+        'identical': (variant(), false),
+      };
+      for (final entry in cases.entries) {
+        final store = _Store();
+        final repo = _Repo(machine(oidc: cfg));
+        final c = containerFor(store, repo);
+        store.tokens = OidcTokens(accessToken: 'AT', refreshToken: 'RT', expiresAt: DateTime.now().add(const Duration(hours: 1)));
+        final session = c.listen(oidcSessionProvider(uuid, cfg), (_, _) {});
+        await Future<void>.delayed(Duration.zero);
+        expect(session.read(), isA<OidcAuthenticated>(), reason: entry.key);
 
-      await service.updateMachine(machine());
-      expect(store.cleared, [uuid]);
+        await c.read(machineServiceProvider).updateMachine(machine(oidc: entry.value.$1));
+
+        expect(store.cleared, entry.value.$2 ? [uuid] : isEmpty, reason: entry.key);
+        if (entry.value.$2) {
+          await Future<void>.delayed(Duration.zero);
+          expect(session.read(), isA<OidcSignedOut>(), reason: '${entry.key}: old session invalidated');
+        }
+      }
     },
   );
+
+  test('updateMachine clears the secret when hasClientSecret goes true -> false', () async {
+    final withSecret = OidcConfig.create(issuer: Uri.parse('https://auth.example.com/'), clientId: 'c', hasClientSecret: true);
+    final store = _Store();
+    final repo = _Repo(machine(oidc: withSecret));
+    final c = containerFor(store, repo);
+    await c.read(machineServiceProvider).updateMachine(machine(oidc: cfg));
+    expect(store.cleared, [uuid]);
+  });
 
   test('clearOidcCredentials without config clears storage only', () async {
     final store = _Store();

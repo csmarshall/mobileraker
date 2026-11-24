@@ -4,6 +4,7 @@
  */
 
 import 'package:common/data/model/hive/oidc_config.dart';
+import 'package:common/util/logger.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:hive_ce/hive.dart';
 
@@ -27,8 +28,20 @@ sealed class RemoteInterface with _$RemoteInterface {
 
   factory RemoteInterface.fromJson(Map<String, dynamic> json) => _$RemoteInterfaceFromJson(json);
 
-  /// Typed view of [oidcJson]. Null if no OIDC login is configured.
-  OidcConfig? get oidc => oidcJson == null ? null : OidcConfig.fromJson(oidcJson!);
+  /// Typed view of [oidcJson]. Null if no OIDC login is configured, or if the stored JSON is corrupt (degrades to "no
+  /// OIDC" instead of throwing from a getter that providers watch; nothing but the error type is logged).
+  OidcConfig? get oidc {
+    final json = oidcJson;
+    if (json == null) return null;
+    try {
+      return OidcConfig.fromJson(json);
+    } catch (e) {
+      try {
+        talker.warning('Ignoring unreadable stored OIDC config (${e.runtimeType})');
+      } catch (_) {} // the global talker is `late` and may be unset
+      return null;
+    }
+  }
 
   // Computed property from original RemoteInterface class
   Duration get timeoutDuration => Duration(seconds: timeout);
