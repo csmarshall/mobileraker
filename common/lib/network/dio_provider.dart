@@ -7,10 +7,12 @@ import 'dart:io';
 
 import 'package:common/network/http_client_factory.dart';
 import 'package:common/network/interceptor/mobileraker_dio_interceptor.dart';
+import 'package:common/network/interceptor/oidc_auth_interceptor.dart';
 import 'package:common/network/jrpc_client_provider.dart';
 import 'package:common/network/json_rpc_client.dart';
 import 'package:common/service/demo/demo_printer.dart';
 import 'package:common/service/machine_service.dart';
+import 'package:common/service/oidc/oidc_session.dart';
 import 'package:common/util/extensions/dio_options_extension.dart';
 import 'package:common/util/extensions/object_extension.dart';
 import 'package:common/util/extensions/uri_extension.dart';
@@ -34,6 +36,24 @@ Dio dioClient(Ref ref, String machineUUID) {
   final baseOptions = ref.watch(baseOptionsProvider(machineUUID, clientType));
 
   final dio = Dio(baseOptions);
+
+  // OIDC (remote interface behind an auth proxy): the Bearer token is attached per request by the interceptor, NOT via
+  // baseOptions or the connectionKey, so a token refresh never rebuilds this Dio (and with it the websocket client).
+  // Added first so every later interceptor (retry, error conversion) sees requests that already carry the token.
+  if (clientType == ClientType.manual) {
+    final oidc = ref.watch(machineProvider(machineUUID).select((m) => m.value?.remoteInterface?.oidc));
+    if (oidc != null) {
+      dio.interceptors.add(
+        OidcAuthInterceptor(
+          dio: dio,
+          accessToken: ({bool forceRefresh = false, String? staleToken}) => ref
+              .read(oidcSessionProvider(machineUUID, oidc).notifier)
+              .accessToken(forceRefresh: forceRefresh, staleToken: staleToken),
+        ),
+      );
+    }
+  }
+
   dio.interceptors.add(RetryInterceptor(dio: dio));
   dio.interceptors.add(MobilerakerDioInterceptor());
   ref.onDispose(dio.close);

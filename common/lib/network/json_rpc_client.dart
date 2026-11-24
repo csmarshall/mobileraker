@@ -486,8 +486,7 @@ class JsonRpcClient {
 
   String get logPrefix => '[$clientType@${uri.obfuscate()} #${identityHashCode(this)}]';
 
-  String get headersLogSafe =>
-      '{${headers.entries.map((e) => '${e.key}: ${e.value.toString().obfuscate(5)}').join(', ')}}';
+  String get headersLogSafe => headersLogSafeOf(headers);
 
   @override
   bool operator ==(Object other) =>
@@ -534,3 +533,10 @@ class _Request {
 
   _Request(this.method, this.completer, this.stacktrace);
 }
+
+
+/// Headers formatted for logs. Authorization (Basic or Bearer) is redacted completely, everything else is obfuscated.
+String headersLogSafeOf(Map<String, dynamic> headers) => '{${headers.entries.map((e) {
+  final value = e.key.toLowerCase() == 'authorization' ? '********' : e.value.toString().obfuscate(5);
+  return '${e.key}: $value';
+}).join(', ')}}';

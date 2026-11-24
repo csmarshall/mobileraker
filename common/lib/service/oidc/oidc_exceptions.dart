@@ -63,3 +63,11 @@ class OidcNetworkException extends OidcException {
   @override
   String toString() => 'OidcNetworkException: $message';
 }
+
+/// The session has no usable credentials; the user has to sign in (again).
+class OidcSignInRequiredException extends OidcException {
+  const OidcSignInRequiredException();
+
+  @override
+  String toString() => 'OidcSignInRequiredException: sign-in required';
+}
