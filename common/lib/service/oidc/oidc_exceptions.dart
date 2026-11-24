@@ -1,0 +1,65 @@
+/*
+ * Copyright (c) 2026. Patrick Schmidt.
+ * All rights reserved.
+ */
+
+/// Errors of the OIDC flow. None of these (nor their toString) may contain tokens, codes, verifiers,
+/// client secrets or callback URLs.
+sealed class OidcException implements Exception {
+  const OidcException();
+}
+
+/// Discovery failed or returned an untrustworthy document.
+class OidcDiscoveryException extends OidcException {
+  const OidcDiscoveryException(this.message);
+  final String message;
+
+  @override
+  String toString() => 'OidcDiscoveryException: $message';
+}
+
+/// Callback `state` missing or different from the one we sent.
+class OidcStateMismatchException extends OidcException {
+  OidcStateMismatchException();
+
+  @override
+  String toString() => 'OidcStateMismatchException: state does not match';
+}
+
+/// The provider answered the authorization request with an error (or no code).
+class OidcAuthorizationException extends OidcException {
+  const OidcAuthorizationException({required this.error, this.errorDescription});
+  final String error;
+  final String? errorDescription;
+
+  @override
+  String toString() => 'OidcAuthorizationException: $error${errorDescription != null ? ' ($errorDescription)' : ''}';
+}
+
+/// `invalid_grant`: the code or refresh token is dead; the user has to sign in again.
+class OidcInvalidGrantException extends OidcException {
+  const OidcInvalidGrantException({this.errorDescription});
+  final String? errorDescription;
+
+  @override
+  String toString() => 'OidcInvalidGrantException: invalid_grant, sign-in required';
+}
+
+/// Any other token endpoint failure (HTTP error, unusable response).
+class OidcTokenException extends OidcException {
+  const OidcTokenException({required this.error, this.statusCode});
+  final String error;
+  final int? statusCode;
+
+  @override
+  String toString() => 'OidcTokenException: $error${statusCode != null ? ' (HTTP $statusCode)' : ''}';
+}
+
+/// Transport problem (offline, timeout, TLS...). Retrying later may work.
+class OidcNetworkException extends OidcException {
+  const OidcNetworkException(this.message);
+  final String message;
+
+  @override
+  String toString() => 'OidcNetworkException: $message';
+}
