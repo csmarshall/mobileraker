@@ -14,6 +14,7 @@ import 'package:common/data/model/hive/machine.dart';
 import 'package:common/data/model/hive/octoeverywhere.dart';
 import 'package:common/exceptions/obico_exception.dart';
 import 'package:common/exceptions/octo_everywhere_exception.dart';
+import 'package:common/network/dio_provider.dart';
 import 'package:common/network/http_client_factory.dart';
 import 'package:common/network/json_rpc_client.dart';
 import 'package:common/service/app_router.dart';
@@ -21,6 +22,7 @@ import 'package:common/service/demo/demo_printer.dart';
 import 'package:common/service/firebase/remote_config.dart';
 import 'package:common/service/machine_service.dart';
 import 'package:common/service/obico/obico_tunnel_service.dart';
+import 'package:common/service/oidc/oidc_session.dart';
 import 'package:common/service/octoeverywhere/app_connection_service.dart';
 import 'package:common/service/payment_service.dart';
 import 'package:common/service/ui/snackbar_service_interface.dart';
@@ -41,6 +43,7 @@ import 'package:hashlib_codecs/hashlib_codecs.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:mobileraker/routing/app_router.dart';
 // import 'package:mobileraker/ui/screens/printers/components/http_headers.dart';
+import 'package:mobileraker/ui/screens/printers/add/printers_add_oidc_controller.dart';
 import 'package:mobileraker/ui/screens/qr_scanner/qr_scanner_page.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:uuid/uuid.dart';
@@ -183,6 +186,11 @@ class PrinterAddViewController extends _$PrinterAddViewController {
   provideMachine(Machine machine) {
     talker.info('provideMachine got: $machine');
     state = state.copyWith(step: state.step + 1, machineToAdd: machine);
+  }
+
+  /// Replaces the machine under construction without advancing the wizard (e.g. after attaching an OIDC login).
+  void replaceMachine(Machine machine) {
+    state = state.copyWith(machineToAdd: machine);
   }
 
   submitMachine() async {
@@ -332,6 +340,7 @@ class TestConnectionController extends _$TestConnectionController {
   late JsonRpcClient _client;
   late HttpClient _httpClient;
   late Map<String, String> _httpHeaders;
+  AccessTokenSupplier? _oidcTokenSupplier;
 
   @override
   TestConnectionState build() {
@@ -362,6 +371,15 @@ class TestConnectionController extends _$TestConnectionController {
 
     JsonRpcClientBuilder jsonRpcClientBuilder = JsonRpcClientBuilder.fromBaseOptions(baseOptions);
     jsonRpcClientBuilder.httpClient = httpClient;
+
+    // OIDC (printer discovered behind a login): the ws handshake asks the session for the token on every (re)connect.
+    final oidc = oidcForLocalClient(machineToAdd);
+    _oidcTokenSupplier = oidc == null
+        ? null
+        : ({bool forceRefresh = false, String? staleToken}) => ref
+            .read(oidcSessionProvider(machineToAdd.uuid, oidc).notifier)
+            .accessToken(forceRefresh: forceRefresh, staleToken: staleToken);
+    jsonRpcClientBuilder.accessTokenSupplier = _oidcTokenSupplier;
 
     _httpClient = httpClient;
     _client = jsonRpcClientBuilder.build();
@@ -408,14 +426,48 @@ class TestConnectionController extends _$TestConnectionController {
     });
   }
 
-  _testHttp(Uri? httpUri) async {
+  /// Asks the OIDC controller whether a cross-host redirect is an auth proxy sending us to a login. True = prompt shown.
+  Future<bool> _redirectIsOidcLogin(HttpClientResponse response) {
+    final headers = <String, List<String>>{};
+    response.headers.forEach((name, values) => headers[name] = values);
+    return ref
+        .read(printerAddOidcControllerProvider.notifier)
+        .onProbeResult(statusCode: response.statusCode, headers: headers, isRedirect: true);
+  }
+
+  Future<void> _testHttp(Uri? httpUri) async {
     if (httpUri == null) return;
     try {
-      var request = await _httpClient.getUrl(httpUri.appendPath('/access/info'));
-      _httpHeaders.forEach((key, value) {
-        request.headers.add(key, value);
-      });
-      var response = await request.close();
+      final token = await _oidcTokenSupplier?.call();
+      var url = httpUri.appendPath('/access/info');
+      HttpClientResponse response;
+      var hops = 0;
+      var crossHost = false;
+      while (true) {
+        var request = await _httpClient.getUrl(url);
+        // Redirects are followed by hand: a redirect to ANOTHER host is the signature of an auth proxy sending the
+        // user to its login page, and must not silently end in a 200 HTML page there.
+        request.followRedirects = false;
+        _httpHeaders.forEach((key, value) {
+          request.headers.add(key, value);
+        });
+        // Only to the typed host, never to wherever a redirect leads.
+        if (token != null && url.host == httpUri.host) request.headers.set('Authorization', 'Bearer $token');
+        response = await request.close();
+        final location = response.isRedirect ? response.headers.value(HttpHeaders.locationHeader) : null;
+        if (location == null) break;
+        final target = url.resolve(location);
+        if (++hops > 5) break;
+        if (target.host != httpUri.host && !await _redirectIsOidcLogin(response)) {
+          // Not an auth proxy: an ordinary redirect (e.g. http->https on another hostname). Follow it as the test
+          // always did; the token and API key headers below only go to the typed host.
+          crossHost = true;
+        } else if (target.host != httpUri.host) {
+          break;
+        }
+        await response.drain<void>();
+        url = target;
+      }
       if (!ref.mounted) return;
 
       var isSuccess = response.statusCode == 200;
@@ -423,6 +475,15 @@ class TestConnectionController extends _$TestConnectionController {
         httpState: isSuccess,
         httpError: isSuccess ? null : '${response.statusCode} - ${response.reasonPhrase}',
       );
+
+      if (response.statusCode == 401 || (response.isRedirect && !crossHost)) {
+        final headers = <String, List<String>>{};
+        response.headers.forEach((name, values) => headers[name] = values);
+        unawaited(ref.read(printerAddOidcControllerProvider.notifier).onProbeResult(
+              statusCode: response.statusCode,
+              headers: headers,
+            ));
+      }
     } catch (e) {
       talker.warning('_testHttp returned error', e);
       if (!ref.mounted) return;

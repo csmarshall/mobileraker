@@ -20,6 +20,7 @@ import 'package:flutter_vector_icons/flutter_vector_icons.dart';
 import 'package:form_builder_validators/form_builder_validators.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:mobileraker/ui/screens/printers/add/printers_add_controller.dart';
+import 'package:mobileraker/ui/screens/printers/add/printers_add_oidc_controller.dart';
 import 'package:mobileraker/ui/screens/printers/components/section_header.dart';
 import 'package:mobileraker/util/validator/custom_form_builder_validators.dart';
 import 'package:progress_indicators/progress_indicators.dart';
@@ -510,6 +511,7 @@ class _TestConnectionStepScreen extends HookConsumerWidget {
           ),
           child: Text(model.wsUri?.toString() ?? 'MISSING?'),
         ),
+        const _OidcDiscoveryCard(),
         SectionHeader(
           title: tr('pages.printer_add.test_connection.section_test'),
         ),
@@ -549,6 +551,113 @@ class _TestConnectionStepScreen extends HookConsumerWidget {
       ],
     );
   }
+}
+
+/// Shown when the connection test found the printer behind an OIDC login (see [PrinterAddOidcController]).
+class _OidcDiscoveryCard extends HookConsumerWidget {
+  const _OidcDiscoveryCard();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final model = ref.watch(printerAddOidcControllerProvider);
+    final controller = ref.read(printerAddOidcControllerProvider.notifier);
+    final issuerCtrl = useTextEditingController(text: model.issuer?.toString() ?? '');
+    final clientCtrl = useTextEditingController(text: model.clientId ?? '');
+    final scopesCtrl = useTextEditingController(text: (model.scopes ?? const ['openid', 'profile', 'offline_access']).join(' '));
+    final themeData = Theme.of(context);
+
+    final Widget body;
+    switch (model.phase) {
+      case PrinterAddOidcPhase.idle:
+        return const SizedBox.shrink();
+      case PrinterAddOidcPhase.discovering:
+        body = FadingText(tr('pages.printer_add.oidc.discovering'));
+      case PrinterAddOidcPhase.signingIn:
+        body = FadingText(tr('pages.printer_add.oidc.signing_in'));
+      case PrinterAddOidcPhase.signedIn:
+        body = Text(tr('pages.printer_add.oidc.signed_in'));
+      case PrinterAddOidcPhase.confirm:
+        final host = model.issuerHost ?? '';
+        final name = model.resourceName;
+        body = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              name == null
+                  ? tr('pages.printer_add.oidc.confirm_body_unnamed', args: [host])
+                  : tr('pages.printer_add.oidc.confirm_body', args: [name, host]),
+            ),
+            if (model.errorKey != null) _errorText(themeData, model.errorKey!),
+            _buttons(controller.cancel, controller.signIn),
+          ],
+        );
+      case PrinterAddOidcPhase.manual:
+        final needsClientId = model.issuer != null;
+        body = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              needsClientId
+                  ? tr('pages.printer_add.oidc.manual_body_client_id', args: [model.issuerHost ?? ''])
+                  : tr('pages.printer_add.oidc.manual_body'),
+            ),
+            if (!needsClientId)
+              TextField(
+                controller: issuerCtrl,
+                keyboardType: TextInputType.url,
+                decoration: InputDecoration(labelText: tr('oidc.issuer_label'), helperText: tr('oidc.issuer_hint')),
+              ),
+            TextField(controller: clientCtrl, decoration: InputDecoration(labelText: tr('oidc.client_id_label'))),
+            TextField(controller: scopesCtrl, decoration: InputDecoration(labelText: tr('oidc.scopes_label'))),
+            if (model.errorKey != null) _errorText(themeData, model.errorKey!),
+            _buttons(
+              controller.cancel,
+              () => controller.signIn(
+                issuer: model.issuer?.toString() ?? issuerCtrl.text,
+                clientId: clientCtrl.text,
+                scopes: scopesCtrl.text,
+              ),
+            ),
+          ],
+        );
+    }
+
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (model.phase == PrinterAddOidcPhase.confirm || model.phase == PrinterAddOidcPhase.manual)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  model.phase == PrinterAddOidcPhase.confirm
+                      ? tr('pages.printer_add.oidc.confirm_title')
+                      : tr('pages.printer_add.oidc.manual_title'),
+                  style: themeData.textTheme.titleMedium,
+                ),
+              ),
+            body,
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _errorText(ThemeData themeData, String key) => Padding(
+    padding: const EdgeInsets.only(top: 8),
+    child: Text(tr(key), style: TextStyle(color: themeData.colorScheme.error)),
+  );
+
+  Widget _buttons(VoidCallback onCancel, VoidCallback onSignIn) => Row(
+    mainAxisAlignment: MainAxisAlignment.end,
+    children: [
+      TextButton(onPressed: onCancel, child: Text(tr('pages.printer_add.oidc.cancel'))),
+      FilledButton(onPressed: onSignIn, child: Text(tr('pages.printer_add.oidc.sign_in'))),
+    ],
+  );
 }
 
 class _TestConnectionStepFooter extends ConsumerWidget {

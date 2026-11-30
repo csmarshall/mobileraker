@@ -914,6 +914,20 @@ pages:
       section_security: Security
       section_headers: HTTP-Headers
       empty_headers: No Headers added!
+    oidc:
+      discovering: Checking whether this printer requires a login...
+      confirm_title: Login required
+      confirm_body: '{} is protected by {}. Sign in to continue?'
+      confirm_body_unnamed: This printer is protected by {}. Sign in to continue?
+      manual_title: This printer requires a login
+      manual_body: Enter the OpenID Connect settings of your identity provider. The redirect URI to register there is mobileraker://oidc-callback
+      manual_body_client_id: The login server was found ({}), but it did not announce a client ID. Enter the client ID registered for Mobileraker.
+      signing_in: Waiting for sign-in...
+      signed_in: Signed in. Testing the connection again.
+      discovery_failed: The printer's login information could not be read or was rejected for safety. You can enter the settings by hand.
+      invalid_input: Please check the issuer URL and client ID.
+      sign_in: Sign in
+      cancel: Cancel
     test_connection:
       section_connection: Connection Data
       ws_url_label: Resulting WebSocket-URL

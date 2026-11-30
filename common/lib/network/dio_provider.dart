@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:common/network/http_client_factory.dart';
 import 'package:common/network/interceptor/mobileraker_dio_interceptor.dart';
+import 'package:common/data/model/hive/machine.dart';
 import 'package:common/data/model/hive/oidc_config.dart';
 import 'package:common/network/interceptor/oidc_auth_interceptor.dart';
 import 'package:common/network/jrpc_client_provider.dart';
@@ -29,10 +30,25 @@ import '../exceptions/mobileraker_exception.dart';
 
 part 'dio_provider.g.dart';
 
-/// The OIDC config that applies to the given [clientType] of a machine: only the manual/remote client sits behind the
-/// auth proxy, and only when the remote interface has OIDC configured. Single source of truth for dio, the websocket
-/// client and the media headers, so they can never disagree on which connection carries a Bearer.
+/// The OIDC config that applies to the local client of [machine]: only when the machine's remote interface has OIDC and
+/// points at the SAME origin as the machine's own URL. This is the case for a printer added by URL discovery, where the
+/// typed URL is both the only address and the one behind the auth proxy. A different remote host never gets the token
+/// sent to the local address.
+OidcConfig? oidcForLocalClient(Machine? machine) {
+  final remote = machine?.remoteInterface;
+  final oidc = remote?.oidc;
+  if (machine == null || remote == null || oidc == null) return null;
+  final a = machine.httpUri;
+  final b = remote.remoteUri;
+  return a.scheme == b.scheme && a.host == b.host && a.port == b.port ? oidc : null;
+}
+
+/// The OIDC config that applies to the given [clientType] of a machine: the manual/remote client sits behind the
+/// auth proxy when the remote interface has OIDC configured, and the local client does when it is the same origin
+/// (see [oidcForLocalClient]). Single source of truth for dio, the websocket client and the media headers, so they can
+/// never disagree on which connection carries a Bearer.
 OidcConfig? watchOidcConfig(Ref ref, String machineUUID, ClientType clientType) {
+  if (clientType == ClientType.local) return ref.watch(machineProvider(machineUUID).select((m) => oidcForLocalClient(m.value)));
   if (clientType != ClientType.manual) return null;
   return ref.watch(machineProvider(machineUUID).select((m) => m.value?.remoteInterface?.oidc));
 }
