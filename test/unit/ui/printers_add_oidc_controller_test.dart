@@ -14,11 +14,11 @@ import 'package:mobileraker/ui/screens/printers/add/printers_add_controller.dart
 import 'package:mobileraker/ui/screens/printers/add/printers_add_oidc_controller.dart';
 
 final _typed = Uri.parse('https://printer.example.com/');
-final _machine = Machine(uuid: 'uuid-1', name: 'p', httpUri: _typed);
+Uri _typedUri = _typed;
 
 class _FakeAdd extends PrinterAddViewController {
   @override
-  PrinterAddState build() => PrinterAddState(machineToAdd: _machine, step: 2);
+  PrinterAddState build() => PrinterAddState(machineToAdd: Machine(uuid: 'uuid-1', name: 'p', httpUri: _typedUri), step: 2);
 
   void markAdded() => state = state.copyWith(addedMachine: true);
 }
@@ -62,7 +62,8 @@ final _found = ProtectedResourceFound(
   resourceName: '3D printer',
 );
 
-ProviderContainer _container(ProtectedResourceResult discovery, OidcLoginResult login, List<String> calls) {
+ProviderContainer _container(ProtectedResourceResult discovery, OidcLoginResult login, List<String> calls, {Uri? typed}) {
+  _typedUri = typed ?? _typed;
   final c = ProviderContainer(
     overrides: [
       printerAddViewControllerProvider.overrideWith(_FakeAdd.new),
@@ -233,5 +234,46 @@ void main() {
     c.invalidate(printerAddOidcControllerProvider);
     await Future<void>.delayed(Duration.zero);
     expect(calls.where((e) => e.startsWith('clearAll')), isEmpty);
+  });
+
+  group('http -> https upgrade', () {
+    Uri u(String v) => Uri.parse(v);
+    test('same host, 80 -> 443, is adopted', () {
+      expect(httpsUpgradeOf(u('http://d.example.com'), u('https://d.example.com/'))!.toString(), 'https://d.example.com');
+    });
+    test('same explicit port is kept', () {
+      expect(httpsUpgradeOf(u('http://d.example.com:8443'), u('https://d.example.com:8443/'))!.toString(), 'https://d.example.com:8443');
+    });
+    test('downgrade, other host, other port are not adopted', () {
+      expect(httpsUpgradeOf(u('https://d.example.com'), u('http://d.example.com/')), isNull);
+      expect(httpsUpgradeOf(u('http://d.example.com'), u('https://other.example.com/')), isNull);
+      expect(httpsUpgradeOf(u('http://d.example.com:8080'), u('https://d.example.com/')), isNull);
+    });
+
+    test('http typed + redirect + 401 with metadata -> discovery card, machine saved with https', () async {
+      final calls = <String>[];
+      final c = _container(_found, const OidcLoginSuccess(), calls, typed: u('http://printer.example.com'));
+      final add = c.read(printerAddViewControllerProvider.notifier);
+      expect(add.adoptHttpsUpgrade(u('https://printer.example.com')), isTrue);
+      expect(c.read(printerAddViewControllerProvider).upgradedToHttps, isTrue);
+      expect(c.read(printerAddViewControllerProvider).machineToAdd!.httpUri.scheme, 'https');
+
+      final oidc = c.read(printerAddOidcControllerProvider.notifier);
+      await oidc.onProbeResult(statusCode: 401, headers: _hdr);
+      expect(c.read(printerAddOidcControllerProvider).phase, PrinterAddOidcPhase.confirm);
+      await oidc.signIn();
+      final m = c.read(printerAddViewControllerProvider).machineToAdd!;
+      expect(m.httpUri.scheme, 'https');
+      expect(m.remoteInterface!.remoteUri.scheme, 'https');
+    });
+
+    test('downgrade and host change are refused by the controller', () {
+      final c = _container(_found, const OidcLoginSuccess(), [], typed: u('https://printer.example.com'));
+      final add = c.read(printerAddViewControllerProvider.notifier);
+      expect(add.adoptHttpsUpgrade(u('http://printer.example.com')), isFalse);
+      final c2 = _container(_found, const OidcLoginSuccess(), [], typed: u('http://printer.example.com'));
+      expect(c2.read(printerAddViewControllerProvider.notifier).adoptHttpsUpgrade(u('https://evil.example.net')), isFalse);
+      expect(c2.read(printerAddViewControllerProvider).machineToAdd!.httpUri.scheme, 'http');
+    });
   });
 }

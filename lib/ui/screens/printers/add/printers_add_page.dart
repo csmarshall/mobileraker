@@ -511,6 +511,11 @@ class _TestConnectionStepScreen extends HookConsumerWidget {
           ),
           child: Text(model.wsUri?.toString() ?? 'MISSING?'),
         ),
+        if (ref.watch(printerAddViewControllerProvider.select((s) => s.upgradedToHttps)))
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Text(tr('pages.printer_add.test_connection.upgraded_https'), style: themeData.textTheme.bodySmall),
+          ),
         const _OidcDiscoveryCard(),
         SectionHeader(
           title: tr('pages.printer_add.test_connection.section_test'),

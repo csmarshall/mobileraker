@@ -929,6 +929,7 @@ pages:
       sign_in: Sign in
       cancel: Cancel
     test_connection:
+      upgraded_https: The printer redirected to https, so the address was upgraded to https.
       section_connection: Connection Data
       ws_url_label: Resulting WebSocket-URL
       http_url_label: Resulting HTTP-URL

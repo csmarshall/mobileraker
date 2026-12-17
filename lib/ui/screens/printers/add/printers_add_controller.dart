@@ -53,6 +53,21 @@ import 'package:uuid/uuid.dart';
 part 'printers_add_controller.freezed.dart';
 part 'printers_add_controller.g.dart';
 
+/// The https address to adopt when [target] (a redirect location) only upgrades [typed] from http to https on the SAME
+/// host: port 80 -> 443, or the same explicit port. Null for anything else (downgrade, other host, other port).
+Uri? httpsUpgradeOf(Uri typed, Uri target) {
+  if (typed.scheme != 'http' || target.scheme != 'https' || typed.host != target.host) return null;
+  final defaultPorts = typed.port == 80 && target.port == 443;
+  if (!defaultPorts && typed.port != target.port) return null;
+  return Uri(
+    scheme: 'https',
+    host: typed.host,
+    port: target.hasPort && target.port != 443 ? target.port : null,
+    path: typed.path,
+    query: typed.hasQuery ? typed.query : null,
+  );
+}
+
 @riverpod
 GlobalKey<FormBuilderState> formKey(Ref _) {
   return GlobalKey<FormBuilderState>();
@@ -189,6 +204,24 @@ class PrinterAddViewController extends _$PrinterAddViewController {
   }
 
   /// Replaces the machine under construction without advancing the wizard (e.g. after attaching an OIDC login).
+  /// Switches the machine under construction to the https address its server redirected to (see [httpsUpgradeOf]).
+  /// Returns false (and changes nothing) if [target] is not a pure scheme upgrade of the current address.
+  bool adoptHttpsUpgrade(Uri target) {
+    final machine = state.machineToAdd;
+    final upgraded = machine == null ? null : httpsUpgradeOf(machine.httpUri, target);
+    if (machine == null || upgraded == null) return false;
+    final remote = machine.remoteInterface;
+    final remoteUpgraded = remote == null ? null : httpsUpgradeOf(remote.remoteUri, target);
+    state = state.copyWith(
+      upgradedToHttps: true,
+      machineToAdd: machine.copyWith(
+        httpUri: upgraded,
+        remoteInterface: remote == null ? null : (remoteUpgraded == null ? remote : remote.copyWith(remoteUri: remoteUpgraded)),
+      ),
+    );
+    return true;
+  }
+
   void replaceMachine(Machine machine) {
     state = state.copyWith(machineToAdd: machine);
   }
@@ -458,6 +491,11 @@ class TestConnectionController extends _$TestConnectionController {
         if (location == null) break;
         final target = url.resolve(location);
         if (++hops > 5) break;
+        if (url.scheme == 'http' &&
+            ref.read(printerAddViewControllerProvider.notifier).adoptHttpsUpgrade(target.replace(path: ''))) {
+          // The state change rebuilds this controller, which re-runs both tests against the https address.
+          return;
+        }
         if (target.host != httpUri.host && !await _redirectIsOidcLogin(response)) {
           // Not an auth proxy: an ordinary redirect (e.g. http->https on another hostname). Follow it as the test
           // always did; the token and API key headers below only go to the typed host.
@@ -504,6 +542,8 @@ sealed class PrinterAddState with _$PrinterAddState {
     Machine? machineToAdd,
     // This might be usefull later maybe.
     bool? addedMachine,
+    // The server redirected http -> https on the same host and the wizard switched the address.
+    @Default(false) bool upgradedToHttps,
   }) = _PrinterAddState;
 }
 
