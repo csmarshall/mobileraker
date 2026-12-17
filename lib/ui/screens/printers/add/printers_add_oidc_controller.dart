@@ -18,6 +18,15 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'printers_add_oidc_controller.g.dart';
 
+/// Keeps [printerAddOidcControllerProvider] alive for the whole wizard. Call from the wizard page.
+///
+/// Without it the controller lives only while the Test step's card is on screen: moving to the next step on submit
+/// disposed it BEFORE the machine insert finished (`addedMachine` still unset), and the orphan cleanup then wiped the
+/// tokens of the machine that was just being added. The cleanup now only runs when the wizard itself is left.
+void keepPrinterAddOidcAlive(WidgetRef ref) {
+  ref.listen(printerAddOidcControllerProvider, (_, _) {});
+}
+
 enum PrinterAddOidcPhase {
   /// Nothing detected (or the user dismissed the prompt).
   idle,

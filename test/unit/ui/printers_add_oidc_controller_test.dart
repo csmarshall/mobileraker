@@ -8,6 +8,7 @@ import 'package:common/service/oidc/oidc_credential_store.dart';
 import 'package:common/service/oidc/oidc_exceptions.dart';
 import 'package:common/service/oidc/oidc_login_service.dart';
 import 'package:common/service/oidc/protected_resource_discovery.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:mobileraker/ui/screens/printers/add/printers_add_controller.dart';
@@ -19,6 +20,8 @@ Uri _typedUri = _typed;
 class _FakeAdd extends PrinterAddViewController {
   @override
   PrinterAddState build() => PrinterAddState(machineToAdd: Machine(uuid: 'uuid-1', name: 'p', httpUri: _typedUri), step: 2);
+
+  void setStep(int step) => state = state.copyWith(step: step);
 
   void markAdded() => state = state.copyWith(addedMachine: true);
 }
@@ -62,7 +65,7 @@ final _found = ProtectedResourceFound(
   resourceName: '3D printer',
 );
 
-ProviderContainer _container(ProtectedResourceResult discovery, OidcLoginResult login, List<String> calls, {Uri? typed}) {
+ProviderContainer _container(ProtectedResourceResult discovery, OidcLoginResult login, List<String> calls, {Uri? typed, bool listenOidc = true}) {
   _typedUri = typed ?? _typed;
   final c = ProviderContainer(
     overrides: [
@@ -75,7 +78,7 @@ ProviderContainer _container(ProtectedResourceResult discovery, OidcLoginResult 
   addTearDown(c.dispose);
   // keep both alive like the wizard page does
   c.listen(printerAddViewControllerProvider, (_, _) {});
-  c.listen(printerAddOidcControllerProvider, (_, _) {});
+  if (listenOidc) c.listen(printerAddOidcControllerProvider, (_, _) {});
   return c;
 }
 
@@ -274,6 +277,67 @@ void main() {
       final c2 = _container(_found, const OidcLoginSuccess(), [], typed: u('http://printer.example.com'));
       expect(c2.read(printerAddViewControllerProvider.notifier).adoptHttpsUpgrade(u('https://evil.example.net')), isFalse);
       expect(c2.read(printerAddViewControllerProvider).machineToAdd!.httpUri.scheme, 'http');
+    });
+  });
+
+  group('orphan cleanup vs submit (real order: sign in -> step change unmounts the card -> insert -> added)', () {
+    // Mimics the wizard: the card (the only widget watching the OIDC controller) exists on step 2 only.
+    Future<(ProviderContainer, List<String>)> pumpWizard(WidgetTester t, {required bool keepAlive}) async {
+      final calls = <String>[];
+      final c = _container(_found, const OidcLoginSuccess(), calls, listenOidc: false);
+      await t.pumpWidget(UncontrolledProviderScope(
+        container: c,
+        child: MaterialApp(
+          home: Consumer(builder: (ctx, ref, _) {
+            if (keepAlive) keepPrinterAddOidcAlive(ref);
+            final step = ref.watch(printerAddViewControllerProvider.select((s) => s.step));
+            return step < 3 ? Consumer(builder: (_, r, _) { r.watch(printerAddOidcControllerProvider); return const Text('card'); }) : const Text('done');
+          }),
+        ),
+      ));
+      final oidc = c.read(printerAddOidcControllerProvider.notifier);
+      await oidc.onProbeResult(statusCode: 401, headers: _hdr);
+      await oidc.signIn();
+      return (c, calls);
+    }
+
+    testWidgets('control: without the keep-alive the step change wipes the tokens (the bug)', (t) async {
+      final (c, calls) = await pumpWizard(t, keepAlive: false);
+      (c.read(printerAddViewControllerProvider.notifier) as _FakeAdd).setStep(3);
+      await t.pumpAndSettle();
+      expect(calls.last, 'clearAll:uuid-1');
+    });
+
+    testWidgets('submit: tokens survive the step change and the insert', (t) async {
+      final (c, calls) = await pumpWizard(t, keepAlive: true);
+      final add = c.read(printerAddViewControllerProvider.notifier) as _FakeAdd;
+      add.setStep(3);
+      await t.pumpAndSettle();
+      add.markAdded();
+      await t.pumpAndSettle();
+      await t.pumpWidget(const SizedBox()); // wizard left after success
+      await t.pump();
+      c.dispose();
+      expect(calls.where((e) => e.startsWith('clearAll')), isEmpty);
+    });
+
+    testWidgets('wizard abandoned after sign-in: cleared', (t) async {
+      final (c, calls) = await pumpWizard(t, keepAlive: true);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+      c.dispose(); // the wizard is gone for good
+      expect(calls.last, 'clearAll:uuid-1');
+    });
+
+    testWidgets('insert failed (never added), wizard left: cleared', (t) async {
+      final (c, calls) = await pumpWizard(t, keepAlive: true);
+      (c.read(printerAddViewControllerProvider.notifier) as _FakeAdd).setStep(3);
+      await t.pumpAndSettle();
+      expect(calls.where((e) => e.startsWith('clearAll')), isEmpty);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+      c.dispose();
+      expect(calls.last, 'clearAll:uuid-1');
     });
   });
 }

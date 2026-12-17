@@ -31,6 +31,7 @@ class PrinterAddPage extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // TabController tabController = useTabController(initialLength: 2);
+    keepPrinterAddOidcAlive(ref);
     var nonSupError = ref.watch(printerAddViewControllerProvider.select((value) => value.nonSupporterError));
     return Scaffold(
       appBar: AppBar(title: const Text('pages.printer_add.title').tr()),
