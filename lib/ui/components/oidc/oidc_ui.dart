@@ -189,7 +189,7 @@ Future<void> signInAndReconnect(WidgetRef ref, Machine machine, OidcConfig confi
   if (ok) await ref.read(jrpcClientProvider(machine.uuid)).ensureConnection();
 }
 
-/// Session status of a machine's OIDC login with Sign in / Sign out buttons (printer edit page).
+/// Session status of a machine's OIDC login with a Sign in or Sign out button (printer edit page).
 class OidcSessionStatus extends ConsumerWidget {
   const OidcSessionStatus({super.key, required this.machine, required this.config});
 
@@ -199,6 +199,25 @@ class OidcSessionStatus extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final session = ref.watch(oidcSessionProvider(machine.uuid, config));
+    return OidcSessionStatusView(
+      session: session,
+      onSignIn: () => signInAndReconnect(ref, machine, config),
+      onSignOut: () => ref.read(oidcSessionProvider(machine.uuid, config).notifier).signOut(),
+    );
+  }
+}
+
+/// Stateless rendering of [OidcSessionStatus]. Exactly one action is shown: Sign out when authenticated, otherwise
+/// Sign in.
+class OidcSessionStatusView extends StatelessWidget {
+  const OidcSessionStatusView({super.key, required this.session, required this.onSignIn, required this.onSignOut});
+
+  final OidcSessionState session;
+  final VoidCallback onSignIn;
+  final VoidCallback onSignOut;
+
+  @override
+  Widget build(BuildContext context) {
     final themeData = Theme.of(context);
 
     final String status = switch (session) {
@@ -219,20 +238,9 @@ class OidcSessionStatus extends ConsumerWidget {
         ),
         title: const Text('oidc.status.title').tr(),
         subtitle: Text(status),
-        trailing: Wrap(
-          spacing: 4,
-          children: [
-            TextButton(
-              onPressed: () => signInAndReconnect(ref, machine, config),
-              child: const Text('oidc.sign_in').tr(),
-            ),
-            if (signedIn || session is OidcSignInRequired)
-              TextButton(
-                onPressed: () => ref.read(oidcSessionProvider(machine.uuid, config).notifier).signOut(),
-                child: const Text('oidc.sign_out').tr(),
-              ),
-          ],
-        ),
+        trailing: signedIn
+            ? TextButton(onPressed: onSignOut, child: const Text('oidc.sign_out').tr())
+            : TextButton(onPressed: onSignIn, child: const Text('oidc.sign_in').tr()),
       ),
     );
   }

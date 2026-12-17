@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:common/data/model/hive/machine.dart';
+import 'package:common/data/model/hive/oidc_config.dart';
 import 'package:common/exceptions/octo_everywhere_exception.dart';
 import 'package:common/network/jrpc_client_provider.dart';
 import 'package:common/network/json_rpc_client.dart';
@@ -29,6 +30,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:mobileraker/routing/app_router.dart';
 import 'package:mobileraker/ui/components/async_value_widget.dart';
 import 'package:mobileraker/ui/components/demo/demo_printer_widgets.dart';
+import 'package:mobileraker/ui/components/oidc/oidc_ui.dart';
 import 'package:mobileraker/ui/components/power_api_card.dart';
 import 'package:mobileraker/ui/screens/dashboard/components/webcam_card.dart';
 import 'package:progress_indicators/progress_indicators.dart';
@@ -67,6 +69,13 @@ class MachineConnectionGuard extends ConsumerWidget {
       },
     );
   }
+}
+
+/// The OIDC config to sign in with when [errorReason] is (or wraps) a sign-in-required failure and [machine] has OIDC
+/// configured, otherwise null (the regular connection error is shown).
+OidcConfig? oidcSignInConfigFor(Machine machine, Object? errorReason) {
+  if (!isOidcSignInRequired(errorReason)) return null;
+  return machine.remoteInterface?.oidc;
 }
 
 class _WebsocketStateWidget extends ConsumerWidget {
@@ -143,8 +152,24 @@ class _WebsocketStateWidget extends ConsumerWidget {
               ),
             );
           case ClientState.error:
+            final oidcConfig = oidcSignInConfigFor(machine!, controller.errorReason);
+            if (oidcConfig != null) {
+              return _ConnectionErrorWidget(
+                machine: machine,
+                clientType: clientType,
+                icon: Icons.lock_outline,
+                title: const Text('oidc.sign_in_required').tr(),
+                message: Text('oidc.sign_in_required_body', textAlign: TextAlign.center).tr(),
+                showEditAction: true,
+                actionButton: FilledButton.icon(
+                  onPressed: () => signInAndReconnect(ref, machine, oidcConfig),
+                  icon: const Icon(Icons.login),
+                  label: const Text('oidc.sign_in').tr(),
+                ),
+              );
+            }
             return _ConnectionErrorWidget(
-              machine: machine!,
+              machine: machine,
               clientType: clientType,
               title: const Text('components.connection_watcher.machine_not_reachable').tr(),
               message: Text(
@@ -242,6 +267,7 @@ class _ConnectionErrorWidget extends StatelessWidget {
     required this.message,
     required this.actionButton,
     this.errorChip,
+    this.icon,
     this.showEditAction = false,
   });
 
@@ -250,6 +276,7 @@ class _ConnectionErrorWidget extends StatelessWidget {
   final Widget title;
   final Widget message;
   final Widget? errorChip;
+  final IconData? icon;
   final Widget actionButton;
   final bool showEditAction;
 
@@ -269,7 +296,9 @@ class _ConnectionErrorWidget extends StatelessWidget {
                   Flexible(
                     child: FractionallySizedBox(
                       heightFactor: 0.2,
-                      child: SvgPicture.asset('assets/vector/undraw_connection-lost_am29.svg'),
+                      child: icon != null
+                          ? FittedBox(child: Icon(icon, color: themeData.colorScheme.error))
+                          : SvgPicture.asset('assets/vector/undraw_connection-lost_am29.svg'),
                     ),
                   ),
                   const SizedBox(height: 20),
@@ -331,10 +360,14 @@ class _MachineConnectionGuardController extends _$MachineConnectionGuardControll
     return previous != next;
   }
 
+  Object? get errorReason => ref.read(jrpcClientProvider(machineUUID)).errorReason;
+
   String get clientErrorMessage {
     var jsonRpcClient = ref.read(jrpcClientProvider(machineUUID));
     Object? errorReason = jsonRpcClient.errorReason;
-    if (errorReason is TimeoutException) {
+    if (isOidcSignInRequired(errorReason)) {
+      return tr('oidc.sign_in_required');
+    } else if (errorReason is TimeoutException) {
       return tr('components.connection_watcher.timeout_error');
     } else if (errorReason is OctoEverywhereException) {
       return tr('components.connection_watcher.octoeverywhere_returned', args: [errorReason.message]);
@@ -347,7 +380,9 @@ class _MachineConnectionGuardController extends _$MachineConnectionGuardControll
   String get shortErrorMessage {
     var jsonRpcClient = ref.read(jrpcClientProvider(machineUUID));
     Object? errorReason = jsonRpcClient.errorReason;
-    if (errorReason is TimeoutException) {
+    if (isOidcSignInRequired(errorReason)) {
+      return tr('oidc.sign_in_required');
+    } else if (errorReason is TimeoutException) {
       return tr('components.connection_watcher.connection_timeout');
     } else if (errorReason is OctoEverywhereException) {
       return tr('components.connection_watcher.octoeverywhere_error', args: [errorReason.message]);
