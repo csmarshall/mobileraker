@@ -24,6 +24,22 @@ bool isU1ScreenWebcamUrls(WebcamServiceType service, Uri streamUrl, Uri snapshot
   return path.endsWith('/screen/') || path.endsWith('/screen');
 }
 
+int _effectivePort(Uri u) => u.hasPort ? u.port : (u.scheme.toLowerCase() == 'https' ? 443 : 80);
+
+/// True when [a] and [b] share scheme, host and port.
+bool isSameOrigin(Uri a, Uri b) =>
+    a.scheme.toLowerCase() == b.scheme.toLowerCase() &&
+    a.host.toLowerCase() == b.host.toLowerCase() &&
+    _effectivePort(a) == _effectivePort(b);
+
+/// The native U1 viewer sends its requests through the machine's authenticated Dio, so it may only talk to the
+/// machine's own connection origin. Webcam URLs come from the printer's database; an absolute URL on another
+/// host must never receive the app's credentials (it falls back to the WebView, which carries none).
+bool u1ViewerTargetsAllowed(Uri? connectionBase, Uri snapshotUri, Uri streamUri) {
+  if (connectionBase == null || connectionBase.host.isEmpty) return false;
+  return isSameOrigin(connectionBase, snapshotUri) && isSameOrigin(connectionBase, streamUri);
+}
+
 /// Maps a local position inside a box showing an image with BoxFit.contain to image pixels.
 /// Returns null for points in the letterbox bars or outside the box.
 Offset? mapToImagePixel(Offset local, Size box, Size image) {

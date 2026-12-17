@@ -33,6 +33,14 @@ Uri buildIframeWebcamUri(Machine machine, ClientType clientType, Uri streamUrl) 
   }
 }
 
+/// The base URI of the machine's active connection, or null when it isn't one the webcam URLs resolve against.
+Uri? connectionBaseUri(Machine machine, ClientType clientType) => switch (clientType) {
+      ClientType.local => machine.httpUri,
+      ClientType.manual => machine.remoteInterface?.remoteUri,
+      ClientType.octo => machine.octoEverywhere?.uri,
+      _ => null,
+    };
+
 /// Parses a Moonraker aspect ratio like `4:3`. Falls back to 4:3 for anything unusable.
 @visibleForTesting
 double parseIframeAspectRatio(String raw) {

@@ -20,6 +20,38 @@ import 'package:mobileraker/ui/components/webcam/webcam_iframe.dart';
 
 const _kMaxFailuresBeforeError = 3;
 
+/// Picks the native U1 viewer only when its snapshot and touch URLs stay on the machine's own connection origin;
+/// otherwise renders the plain WebView, so printer-supplied URLs can never receive the app's credentials.
+class WebcamU1ScreenGate extends ConsumerWidget {
+  const WebcamU1ScreenGate({
+    super.key,
+    required this.webcamInfo,
+    required this.machine,
+    this.stackContent = const [],
+    this.statusStyle = WebcamStatusStyle.compact,
+  });
+
+  final WebcamInfo webcamInfo;
+  final Machine machine;
+  final List<Widget> stackContent;
+  final WebcamStatusStyle statusStyle;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final clientType = ref.watch(jrpcClientTypeProvider(machine.uuid));
+    final allowed = u1ViewerTargetsAllowed(
+      connectionBaseUri(machine, clientType),
+      buildIframeWebcamUri(machine, clientType, webcamInfo.snapshotUrl),
+      buildIframeWebcamUri(machine, clientType, webcamInfo.streamUrl),
+    );
+    if (allowed) {
+      return WebcamU1Screen(
+          machine: machine, webcamInfo: webcamInfo, stackContent: stackContent, statusStyle: statusStyle);
+    }
+    return WebcamIframe(machine: machine, webcamInfo: webcamInfo, stackContent: stackContent, statusStyle: statusStyle);
+  }
+}
+
 /// Native, interactive viewer for the Snapmaker U1 front-panel screen. Uses the machine's Dio so any
 /// auth the connection carries applies (a WebView has its own cookie jar and would ask for a second login).
 class WebcamU1Screen extends HookConsumerWidget {

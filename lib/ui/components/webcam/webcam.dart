@@ -137,7 +137,7 @@ class Webcam extends HookConsumerWidget {
         );
       case WebcamServiceType.iframe:
         if (isU1ScreenWebcam(webcamInfo)) {
-          return WebcamU1Screen(
+          return WebcamU1ScreenGate(
             machine: machine,
             webcamInfo: webcamInfo,
             stackContent: modifiedStack,
