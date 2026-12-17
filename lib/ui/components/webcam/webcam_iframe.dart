@@ -19,7 +19,6 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 /// Resolves the `stream_url` of an `iframe` webcam for the active connection [clientType]
 /// the same way the mjpeg/webrtc webcams do. Absolute urls on a foreign host are used as-is.
-@visibleForTesting
 Uri buildIframeWebcamUri(Machine machine, ClientType clientType, Uri streamUrl) {
   final machineUri = machine.httpUri;
   switch (clientType) {
